@@ -503,16 +503,15 @@ async fn upload_encrypted_file_over_50mb_rejected_as_json() {
 async fn upstream_api_segments_return_json_404_never_html() {
     // M2.7 (round-4 audit R4-M9): every first segment upstream
     // mounts in app.ts (26.12.0) must return JSON 404, never the
-    // SPA index.html. The web client's Settings → API keys page
-    // does response.json() on the reply and shows "Failed to load
-    // API keys" on HTML; a future client route under a new first
+    // SPA index.html. A future client route under a new first
     // segment called at startup would break login the same way.
     // Unknown non-API paths still serve the SPA (see
     // spa_fallback_serves_index_for_deep_links).
+    // M2.8: GET /api-keys itself is no longer in this list — it
+    // is the stub route now (see api_keys_stub_and_relay_page);
+    // only its sub-paths still 404 here.
     let app = test_app();
     for uri in [
-        "/api-keys",
-        "/api-keys/",
         "/api-keys/list",
         "/gocardless",
         "/simplefin",
@@ -548,6 +547,82 @@ async fn upstream_api_segments_return_json_404_never_html() {
         assert_eq!(body["status"], "error", "GET {uri}");
         assert_eq!(body["reason"], "not-found", "GET {uri}");
     }
+}
+
+#[tokio::test]
+async fn api_keys_stub_and_relay_page() {
+    // M2.8 (v0.1.8, relay UI inventory): GET /api-keys is a stub
+    // returning upstream's empty-list shape so Settings → Security
+    // shows "No API keys found for this budget." instead of the red
+    // "Failed to load API keys" error; GET /relay is a plain HTML
+    // page listing what the relay does not do. POST (create) and
+    // DELETE (revoke) stay unimplemented — never a fake key.
+    let app = test_app();
+
+    // Unauthenticated list: 401, same shape as /account/validate.
+    let (status, body) = call(
+        &app,
+        Request::builder()
+            .uri("/api-keys")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["reason"], "unauthorized");
+
+    let token = bootstrap_and_login(&app).await;
+
+    // Authenticated list: 200, upstream's {"status":"ok","data":[]}.
+    let (status, body) = call(&app, authed_req("GET", "/api-keys", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["data"], serde_json::json!([]));
+
+    // Trailing slash is normalised to the same stub.
+    let (status, body) = call(&app, authed_req("GET", "/api-keys/", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"], serde_json::json!([]));
+
+    // Create: method exists on the path but is not implemented.
+    let (status, body) = call(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api-keys")
+            .header("x-actual-token", &token)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
+    assert_eq!(body["reason"], "method-not-allowed");
+
+    // Revoke: no such route, JSON 404.
+    let (status, body) = call(
+        &app,
+        authed_req("DELETE", "/api-keys/00000000-0000-0000-0000-000000000000", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["reason"], "not-found");
+
+    // /relay: plain HTML, no auth, names the unsupported features.
+    let (status, text, content_type) = call_raw(
+        &app,
+        Request::builder().uri("/relay").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(content_type.contains("text/html"), "{content_type}");
+    assert!(text.contains("actual-relay"), "{text}");
+    assert!(text.contains("Bank sync"), "{text}");
+    assert!(text.contains("API keys"), "{text}");
+    assert!(text.contains("OpenID"), "{text}");
+    assert!(text.contains("Multi-user"), "{text}");
+    assert!(text.contains("26.12.0"), "{text}");
+    assert!(!text.contains("<script"), "relay page must be script-free");
 }
 
 #[tokio::test]
@@ -946,13 +1021,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.7");
+    assert_eq!(body["relayVersion"], "0.1.8");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.7");
+    assert_eq!(body["version"], "0.1.8");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1529,10 +1604,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.7");
+    assert_eq!(body["relayVersion"], "0.1.8");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.7");
+    assert_eq!(body["version"], "0.1.8");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.

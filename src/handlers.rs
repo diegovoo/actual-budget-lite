@@ -57,6 +57,21 @@
 //!   without the trailing slash.
 //! * `GET /account/server-prefs` (M2.2, app-compat — upstream has
 //!   only POST) — authenticated: `{"status":"ok","data":{"prefs":{}}}`.
+//! * `GET /api-keys` (M2.8, v0.1.8) — stub, authenticated with
+//!   `X-Actual-Token` like upstream (`loot-core/src/server/auth/
+//!   api-keys.ts`, 26.12.0): the relay stores no API keys, so it
+//!   returns upstream's empty-list shape
+//!   `{"status":"ok","data":[]}` and the Settings → Security page
+//!   shows its own "No API keys found for this budget." empty state
+//!   instead of the red "Failed to load API keys" error. POST /
+//!   DELETE stay unimplemented (405 / 404 JSON) — never return a
+//!   fake key the relay would not honour.
+//! * `GET /relay` (M2.8, v0.1.8) — plain static HTML, no script,
+//!   unauthenticated like `/info`: what this relay is and what it
+//!   does NOT do (no bank sync, no API keys, no OpenID, no
+//!   multi-user), so there is one honest place to point at. Nothing
+//!   in the React client links to it — it is reached by URL,
+//!   README and install output.
 //! * `POST /account/server-prefs` — upstream `app-account.js` L355-396,
 //!   authenticated + admin-only: body `{"prefs": {...}}` (missing or
 //!   non-object prefs → HTTP 400 `invalid-prefs`), success
@@ -150,7 +165,7 @@ use crate::sync_store::{self, SyncError};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, Request, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use prost::Message as ProstMessage;
 use serde::{Deserialize, Serialize};
@@ -346,6 +361,69 @@ pub async fn info() -> Json<serde_json::Value> {
 /// The relay is single-user and its admin is the owner, so `true`.
 pub async fn owner_created() -> Json<serde_json::Value> {
     Json(json!(true))
+}
+
+// -- api-keys stub + relay info page (M2.8, v0.1.8) ------------------
+
+/// M2.8: `GET /api-keys` — stub. Upstream
+/// `packages/sync-server/src/app-api-keys.ts` (26.12.0) lists keys
+/// as `{"status":"ok","data": ApiKey[]}` and loot-core's
+/// `listApiKeys()` sends `X-ACTUAL-TOKEN` and reads `.data`. The
+/// relay stores no API keys, so it returns the empty list: the
+/// Settings → Security page then renders its own calm empty state
+/// ("No API keys found for this budget.") instead of the red
+/// "Failed to load API keys. Please try again." banner it showed
+/// when this route 404'd. Authenticated, like upstream — an
+/// unauthenticated call 401s with `token-not-found`, same as
+/// `/account/validate`. POST (create) and DELETE (revoke) are
+/// deliberately NOT stubbed: a fake key would be actively
+/// misleading, so they stay 405 / 404 JSON.
+pub async fn list_api_keys(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    if user_id != ADMIN_USER_ID {
+        return Err(err(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    Ok(Json(json!({ "status": "ok", "data": [] })))
+}
+
+/// M2.8: `GET /relay` — a plain, script-free HTML page saying
+/// what this relay is and what it does not do. Unauthenticated,
+/// like `/health` and `/info`: it contains no secrets, only the
+/// relay + pinned-client versions and the unsupported-feature list.
+/// Deliberately NOT injected into the React client: the client is
+/// the official build, untouched, and there is no server hook in
+/// 26.12.0 that can hide its Bank Sync / OpenID buttons — those
+/// keep their honest 404 JSON errors instead of fake success.
+pub async fn relay_info() -> Html<String> {
+    Html(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>actual-relay</title></head><body>\
+         <h1>actual-relay {}</h1>\
+         <p>A tiny single-user sync relay for Actual Budget, running on a \
+         Raspberry Pi Zero W. It replaces only the sync server; the \
+         official web and iPhone clients are used unchanged (web client \
+         pinned at Actual {}).</p>\
+         <h2>What it does</h2><ul><li>Syncs budgets between the web \
+         client and the iPhone app</li><li>End-to-end encryption \
+         (keys are created and held by the clients, never by the \
+         relay)</li><li>Daily backups on the Pi</li></ul>\
+         <h2>What it does NOT do</h2><ul><li>Bank sync — no \
+         GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
+         The Bank Sync page in Settings will fail if you try to set \
+         a provider up; that is expected, not a bug in your \
+         credentials.</li><li>API keys — listing returns an empty \
+         list; creating a key is not supported.</li><li>OpenID — \
+         password login only.</li><li>Multi-user — one user, one \
+         password.</li></ul>\
+         <p>Budget data lives in /data on the Pi. \
+         <a href=\"/\">Open Actual Budget</a></p></body></html>",
+        env!("CARGO_PKG_VERSION"),
+        ACTUAL_CLIENT_VERSION,
+    ))
 }
 
 // -- account -----------------------------------------------------------

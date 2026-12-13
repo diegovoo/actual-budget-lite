@@ -1,6 +1,50 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.8 addendum (2026-12-10, v0.1.8) — relay UI: API-keys stub + /relay info page
+
+**Diagnosis:** the relay UI inventory
+(`../files/relay-ui-unimplemented-features.md`, 2026-12-10) found
+Settings → Security shows a red "Failed to load API keys. Please
+try again." banner on every visit (GET /api-keys 404'd), and
+there is no honest place in the app that says what the relay
+does not do (no bank sync, no API keys, no OpenID, no
+multi-user). No server setting can hide those rows — only page
+injection can, and that was deliberately not built (see below).
+
+**Fix:** (1) `GET /api-keys` is now a stub returning upstream's
+empty-list shape `{"status":"ok","data":[]}`, authenticated with
+`X-Actual-Token` exactly as loot-core's `listApiKeys()` sends it
+(verified against upstream 26.12.0 `api-keys.ts`); the client
+then renders its own "No API keys found for this budget." empty
+state. POST stays 405 JSON (`method-not-allowed`), DELETE stays
+404 JSON — never a fake key. (2) `GET /relay` returns a small
+script-free HTML page (unauthenticated, like `/info`) naming the
+unsupported features, with a link back to `/`.
+
+**Tests:** `cargo test --release`: **49 passed, 0 failed** — 18
+unit + 23 API (incl. the new `api_keys_stub_and_relay_page`: 401
+without a token, 200 + `{"status":"ok","data":[]}` with one,
+trailing-slash stub, POST 405, DELETE 404, `/relay` 200 HTML
+naming Bank sync / API keys / OpenID / Multi-user, script-free,
+pinned client 26.12.0) + 8 sync. QEMU E2E against the ARM binary:
+**all checks passed**. Live check against the ARM binary under
+QEMU on port 5007 (temp data dir): `/health` version `0.1.8`,
+`/info` build.version `26.12.0` with relayVersion `0.1.8`,
+authenticated `/api-keys` returns exactly
+`{"status":"ok","data":[]}`, bad token 401, POST 405, DELETE 404,
+`/relay` 200 `text/html` script-free, `/` still serves the real
+client. ARM binary 2,634,072 bytes, SHA-256
+`021d58babccfb951058c82b58fff0cf8a4e303d75a098b497f36d16cd066bd5d`.
+
+**Deliberately NOT done:** the banner/button injection
+(inventory approach 3) — hiding Bank Sync / OpenID buttons
+inside the React UI needs a `MutationObserver` script plus
+service-worker cache handling and re-verification on every
+Actual upgrade, so it stays the maintainer's call. Patching the built web
+files directly was not done either. Includes all of v0.1.7 —
+install v0.1.8 instead of v0.1.7 if that is not installed yet.
 
 ## M2.7 addendum (2026-12-10, v0.1.7) — round-4 audit fixes, "do first" five
 

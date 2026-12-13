@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.7 (M2.7 round-4 audit fixes)
+# actual-relay — M1+M2, v0.1.8 (M2.8 relay UI: API-keys stub + /relay page)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -14,7 +14,9 @@ built and packaged, not yet installed; v0.1.4 built and packaged
 2026-12-09, not yet installed; v0.1.5 built and packaged
 2026-12-09, not yet installed; v0.1.6 built and packaged
 2026-12-09, installed 2026-12-10 and confirmed working; v0.1.7
-built and packaged 2026-12-10, not yet installed); no real budget has been
+built and packaged 2026-12-10, not yet installed; v0.1.8 built and
+packaged 2026-12-10, not yet installed — install v0.1.8 instead of
+v0.1.7, it includes all of it); no real budget has been
 pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
@@ -294,6 +296,24 @@ version tie, `.prev` integrity), R4-M14 (cache headers),
 R4-M11 (schema-version marker) — all still open, see the
 round-4 report's "Next" list.
 
+**M2.8 (2026-12-10, v0.1.8) — relay UI: API-keys stub + /relay
+info page.** From the relay UI inventory
+(`../files/relay-ui-unimplemented-features.md`): (1) `GET
+/api-keys` now returns upstream's empty-list shape
+`{"status":"ok","data":[]}` (authenticated, `X-Actual-Token`),
+so Settings → Security shows the client's own "No API keys
+found for this budget." empty state instead of the red "Failed
+to load API keys" error on every visit. POST/DELETE stay
+unimplemented (405 / 404 JSON) — a fake key would be worse
+than an honest error. (2) `GET /relay` is a plain script-free
+HTML page saying what the relay is and what it does not do
+(no bank sync, no API keys, no OpenID, no multi-user), with a
+link back to `/`. Deliberately NOT done: the banner/button
+injection inside the React UI — that needs a MutationObserver
+script plus service-worker cache handling and re-verification
+on every Actual upgrade, so it stays the maintainer's call. Bank sync
+and OpenID keep their honest 404 JSON errors.
+
 ## What M1+M2 does
 
 - `GET /health` — `{"status":"ok", "milestone":"M1+M2", ...}`.
@@ -492,12 +512,12 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 (`arm-unknown-linux-gnueabihf.2.31`). Full evidence:
 `TEST_REPORT.md` (and `../e2e/e2e.py` for the HTTP-level flow).
 
-- `cargo test --release`: **48 passed, 0 failed** — 18 unit tests
+- `cargo test --release`: **49 passed, 0 failed** — 18 unit tests
   (MurmurHash3 vectors, timestamp parse/hash, Merkle trie vs the
   JS oracle, serializeValue, sync-store dedup/atomic-reject/
   encrypted-verbatim, account-DB round-trips incl. the new
   atomic change-password test, password hash/
-  verify, rate limiter) + 22 API tests (M0 flow incl. sync
+  verify, rate limiter) + 23 API tests (M0 flow incl. sync
   validation, needs-bootstrap, empty password, protected
   endpoints, path traversal, 20 MB / 50 MB encrypted upload
   limits with JSON 413s, real web client served
@@ -520,7 +540,11 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   `file-has-reset` while a group exists and accepted after a reset,
   M2.7 audit fixes: 21 MB encrypted upload succeeds, 21 MB plain
   and 51 MB encrypted uploads 413 JSON `file-too-large`, every
-  upstream first segment returns JSON 404 never HTML)
+  upstream first segment returns JSON 404 never HTML, M2.8
+  API-keys stub + `/relay` page: unauthenticated list 401,
+  authenticated list 200 `{"status":"ok","data":[]}`, POST 405,
+  DELETE 404, `/relay` 200 HTML naming the unsupported features
+  and script-free)
   + 8 sync tests (Node-oracle protobuf round-trip incl. exact
   Merkle JSON string, two-client convergence, conflicting edits
   both stored in timestamp order, encrypted-envelope verbatim
@@ -566,6 +590,18 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   rebuild path; the new behaviour is covered by the API tests,
   host E2E and the live host check). The post-power-cut clock
   behaviour is still Pi-only to prove.
+  M2.8 live check against the ARM binary under QEMU on port 5007
+  (temp data dir, test budget only): `/health` version `0.1.8`,
+  `/info` build.version `26.12.0` with relayVersion `0.1.8`;
+  authenticated `GET /api-keys` returns exactly
+  `{"status":"ok","data":[]}`, no token 401, bad token 401, POST
+  405, DELETE 404; `GET /relay` returns 200 `text/html`,
+  script-free, naming Bank sync / API keys / OpenID / Multi-user
+  and the pinned client 26.12.0; `/` still serves the real
+  client. QEMU E2E re-run for M2.8: all checks passed. (Note:
+  the M2.7 sentence above saying `/api-keys/` returns 404 is
+  superseded — since M2.8 the bare `GET /api-keys` is the stub;
+  only its sub-paths still 404.)
   M2.1 live check against the host binary: `GET /account/get-user`
   with a token returns 200 JSON identical to `/account/validate`;
   without a token 401 JSON `unauthorized`; `GET

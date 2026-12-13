@@ -22,6 +22,8 @@
 //!   (see `fallback_handler`); `GET /account/server-prefs`
 //!   (app-compat, upstream has only POST) returns
 //!   `{"status":"ok","data":{"prefs":{}}}`.
+//! * `GET /api-keys` (stub: `{"status":"ok","data":[]}`, authenticated)
+//!   and `GET /relay` (plain HTML info page) — M2.8, v0.1.8.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
 //!   `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
 //!   for `application/encrypted-file` uploads — upstream's
@@ -108,6 +110,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(handlers::health))
         .route("/info", get(handlers::info))
+        .route("/relay", get(handlers::relay_info))
+        .route("/api-keys", get(handlers::list_api_keys))
         .route("/admin/owner-created", get(handlers::owner_created))
         .route("/admin/owner-created/", get(handlers::owner_created))
         .route("/account/needs-bootstrap", get(handlers::needs_bootstrap))
@@ -223,8 +227,10 @@ async fn method_not_allowed_handler() -> (StatusCode, Json<serde_json::Value>) {
 ///   `/metrics` — not just the routes the relay implements. The
 ///   relay deliberately has no bank-sync, OpenID or metrics code,
 ///   but a client calling one of those segments (e.g. the web
-///   client's Settings → API keys page, which does
-///   `response.json()` on the reply) must get JSON, not HTML.
+///   client's bank-sync status calls, which do `response.json()`
+///   on the reply) must get JSON, not HTML. (`GET /api-keys`
+///   itself is a real route since M2.8 — the stub — so only its
+///   sub-paths and other methods fall through here.)
 /// * Everything else (GET/HEAD only) is served from `web/` with
 ///   the upstream SPA fallback: static files, and any other path
 ///   returns `index.html` so the React router can handle deep

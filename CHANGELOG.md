@@ -4,6 +4,34 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.8 — 2026-12-10 — relay UI: API-keys stub + /relay info page (M2.8)
+
+- API-keys stub (relay UI inventory, 2026-12-10): `GET /api-keys`
+  now returns upstream's empty-list shape
+  `{"status":"ok","data":[]}` (authenticated with `X-Actual-Token`,
+  like upstream `app-api-keys.ts`), so Settings → Security shows
+  the client's own calm "No API keys found for this budget." empty
+  state instead of the red "Failed to load API keys. Please try
+  again." banner on every visit. POST (create) and DELETE (revoke)
+  stay unimplemented (405 / 404 JSON) — never return a fake key the
+  relay would not honour. "Add key" becomes enabled and still fails
+  at point of use with a truthful error; that is the honest
+  behaviour for a feature the relay does not have.
+- Relay info page: `GET /relay` returns a small script-free HTML
+  page (unauthenticated, like `/info`) stating what the relay is
+  and what it does NOT do — no bank sync, no API keys, no OpenID,
+  no multi-user — with a link back to `/`. Nothing in the React
+  client links to it; reach it by URL, README or install output.
+- Deliberately NOT done in v0.1.8: the banner/button injection
+  (approach 3 in `../files/relay-ui-unimplemented-features.md`) —
+  hiding the Bank Sync / OpenID buttons inside the UI needs a
+  `MutationObserver` script plus service-worker cache handling and
+  per-upgrade re-verification, so that stays the maintainer's call. Bank
+  sync and OpenID keep their honest 404 JSON errors; patching the
+  built web files directly was not done either.
+- Includes everything in v0.1.7 — install this instead of v0.1.7
+  if v0.1.7 is not installed yet.
+
 ## 0.1.7 — 2026-12-10 — round-4 audit fixes, "do first" five (connection + upgrade reinforcement)
 
 - Clock fix, for real (round-4 audit R4-M1, MEDIUM, re-opened):
