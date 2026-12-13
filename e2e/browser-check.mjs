@@ -15,9 +15,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chromium } from "/home/hatch/workspace/goals/actual-budget-pi-zero-w/upstream-build/actual-26.12.0/node_modules/playwright-core/index.mjs";
+import { fileURLToPath } from "node:url";
+// Playwright: `npm i -D playwright-core` in this repo, or point
+// PLAYWRIGHT_CORE_PATH at an existing playwright-core entry file.
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE_PATH || "playwright-core");
 
-const CODE = "/home/hatch/workspace/goals/actual-budget-pi-zero-w/code";
+const CODE = process.env.ACTUAL_RELAY_CODE ||
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BIN = path.join(CODE, "target/release/actual-relay");
 const DATA = "/tmp/relay-browser-data";
 const BASE = "http://127.0.0.1:5006";
@@ -71,7 +75,7 @@ async function main() {
     const token = login.json.data.token;
 
     const browser = await chromium.launch({
-      executablePath: "/home/hatch/workspace/goals/actual-budget-pi-zero-w/upstream-build/browsers/chrome-pkg/opt/google/chrome/chrome",
+      executablePath: process.env.CHROME_PATH || undefined,
       args: ["--no-sandbox"],
     });
     try {

@@ -21,14 +21,13 @@ import urllib.request
 import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOAL = os.path.dirname(HERE)
-CODE = os.path.join(GOAL, "code")
+CODE = os.environ.get("ACTUAL_RELAY_CODE", os.path.dirname(HERE))
 FIXDIR = os.path.join(CODE, "tests", "fixtures")
 WEBDIR = os.path.join(CODE, "web")
 QEMU = os.environ.get("RELAY_QEMU") == "1"
 if QEMU:
     BIN = ["qemu-arm-static", "-L",
-           os.path.expanduser("~/workspace/.tools/armhf-sysroot"),
+           os.environ.get("RELAY_ARM_SYSROOT", "/usr/arm-linux-gnueabihf"),
            os.path.join(CODE, "target", "arm-unknown-linux-gnueabihf",
                         "release", "actual-relay")]
     DATA = os.path.join(HERE, "tmp-data-qemu")

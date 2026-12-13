@@ -22,15 +22,19 @@ import { spawn } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { chromium } from "/home/hatch/workspace/goals/actual-budget-pi-zero-w/upstream-build/actual-26.12.0/node_modules/playwright-core/index.mjs";
+import { fileURLToPath } from "node:url";
+// Playwright: `npm i -D playwright-core` in this repo, or point
+// PLAYWRIGHT_CORE_PATH at an existing playwright-core entry file.
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE_PATH || "playwright-core");
 
-const CODE = "/home/hatch/workspace/goals/actual-budget-pi-zero-w/code";
+const CODE = process.env.ACTUAL_RELAY_CODE ||
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BIN = path.join(CODE, "target/release/actual-relay");
 const WEB = path.join(CODE, "web");
 const BASE = "http://127.0.0.1:5006";
 const PW = "correct horse battery staple";
-const CHROME =
-  "/home/hatch/workspace/goals/actual-budget-pi-zero-w/upstream-build/browsers/chrome-pkg/opt/google/chrome/chrome";
+// Optional: CHROME_PATH=/path/to/chrome; unset uses Playwright's Chromium.
+const CHROME = process.env.CHROME_PATH || undefined;
 
 const failures = [];
 function check(name, cond, extra = "") {

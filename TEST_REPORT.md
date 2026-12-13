@@ -1,6 +1,6 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13; M2.14 addendum: 2026-12-13; M2.15 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13; M2.14 addendum: 2026-12-13; M2.15 addendum: 2026-12-13). Code: this repository.
 
 ## M2.15 addendum (2026-12-13, v0.1.15) — greyed dead buttons
 
@@ -1198,7 +1198,7 @@ security-headers middleware.
 
 ## 4. ARM binary under QEMU — PASS (same 36 checks as host)
 
-`qemu-arm-static` 7.2.0 (`~/workspace/.tools/`) with a Debian
+`qemu-arm-static` 7.2.0 with a Debian
 Bullseye `libc6` 2.31 armhf sysroot, port 5006. The ARM binary
 passed the **full `e2e/e2e.py` flow** (bootstrap → login →
 real web client checks → upload → sync fixture → second-client
