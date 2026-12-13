@@ -24,6 +24,8 @@ what actually gets used — light enough to run on the Pi Zero W
 and never lag. This is the thing that now runs daily for a real
 budget.
 
+Curious how this runs in practice? [Here is my actual setup](docs/how-i-run-it.md): real budget, daily use.
+
 A stripped-down, lightweight sync server for
 [Actual Budget](https://actualbudget.org/), written in Rust, for
 hardware that can't run the full Actual server. It replaces *only*
