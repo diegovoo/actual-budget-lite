@@ -72,11 +72,14 @@
 //!   multi-user), so there is one honest place to point at. Nothing
 //!   in the React client links to it — it is reached by URL,
 //!   README and install output.
-//! * `GET /relay-notice.js` (M2.9, v0.1.9) — small click-
-//!   interception script the relay injects into `index.html` at
-//!   serve time (see `lib.rs`): clicks on the Bank Sync "Set up",
-//!   OpenID and API-keys "Add key" buttons show a short notice
-//!   instead of opening dead setup wizards. Fail-safe: if a future
+//! * `GET /relay-notice.js` (M2.9, v0.1.9; coverage extended
+//!   M2.10, v0.1.10) — small click-interception script the relay
+//!   injects into `index.html` at serve time (see `lib.rs`):
+//!   clicks on the dead bank-sync buttons ("Set up", "Edit setup",
+//!   "Link account", "Set up bank sync", "Link bank account",
+//!   account-header "Bank Sync"), OpenID and API-keys "Add key"
+//!   show a short notice instead of opening dead setup wizards.
+//!   Fail-safe: if a future
 //!   client renames those labels, nothing matches and the buttons
 //!   behave exactly as before. The built client files on disk are
 //!   never modified.
@@ -422,9 +425,9 @@ pub async fn relay_info() -> Html<String> {
          <h2>What it does NOT do</h2><ul><li>Bank sync — no \
          GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
          The Bank Sync page in Settings still shows provider cards; \
-         clicking Set up shows a notice instead of opening the \
-         setup wizard. That is expected, not a bug in your \
-         credentials.</li><li>API keys — listing returns an empty \
+         clicking Set up, Link account or Set up bank sync shows a \
+         notice instead of opening the setup wizard. That is \
+         expected, not a bug in your credentials.</li><li>API keys — listing returns an empty \
          list; creating a key is not supported.</li><li>OpenID — \
          password login only.</li><li>Multi-user — one user, one \
          password.</li></ul>\
@@ -446,7 +449,8 @@ pub async fn relay_info() -> Html<String> {
 /// as they did before this script existed — fail-safe, no rebuild
 /// needed at upgrade time. It never mutates React-owned DOM; the
 /// toast is its own node appended to `<body>`, outside `#root`.
-const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9) — served by the
+const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
+// M2.10, v0.1.10) — served by the
 // relay and injected into index.html at serve time. The official
 // web client files on disk are never modified.
 //
@@ -512,11 +516,11 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9) �
       return (el.textContent || '').replace(/\s+/g, ' ').trim();
     }
 
-    // "Set up" is scoped to the bank-sync provider cards: a
-    // provider name must appear in a nearby ancestor. In client
-    // 26.12.0 that exact label exists only on those five cards;
-    // the ancestor check keeps a future same-labelled button
-    // elsewhere from being intercepted.
+    // "Set up" / "Edit setup" are scoped to the bank-sync
+    // provider cards: a provider name must appear in a nearby
+    // ancestor. In client 26.12.0 those exact labels exist only
+    // on those five cards; the ancestor check keeps a future
+    // same-labelled button elsewhere from being intercepted.
     function hasProviderAncestor(el) {
       var node = el;
       for (var i = 0; i < 10 && node; i++) {
@@ -547,7 +551,32 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9) �
             message =
               "OpenID isn't part of this relay. Password login " +
               'only — see /relay for what this server does.';
-          } else if (label === 'Set up' && hasProviderAncestor(button)) {
+          } else if (
+            (label === 'Set up' || label === 'Edit setup') &&
+            hasProviderAncestor(button)
+          ) {
+            message =
+              "Bank sync isn't part of this relay. This server " +
+              "only syncs your budget — see /relay for what's " +
+              'included.';
+          } else if (
+            // M2.10: every other entry point into bank sync.
+            // In client 26.12.0 each of these labels exists
+            // only on bank-sync controls: "Link account"
+            // (account menu, Bank Sync page rows, mobile list —
+            // all open the provider chooser), "Set up bank
+            // sync" (Add account modal), "Link bank account"
+            // (provider cards; disabled until configured, which
+            // never happens here) and the account-header
+            // "Bank Sync" button (shown only for accounts linked
+            // on a previous server; the sidebar/settings nav
+            // entries with the same text are links, not
+            // buttons, so they are never matched).
+            label === 'Link account' ||
+            label === 'Set up bank sync' ||
+            label === 'Link bank account' ||
+            label === 'Bank Sync'
+          ) {
             message =
               "Bank sync isn't part of this relay. This server " +
               "only syncs your budget — see /relay for what's " +

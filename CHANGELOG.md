@@ -4,6 +4,51 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.10 — 2026-12-12 — full UI sweep, extended notice coverage (M2.10)
+
+- the maintainer asked for every other button not backed by the relay to
+  get the same "not built on purpose" notice, built first and
+  listed after. Full sweep of the pinned 26.12.0 client
+  (classification in `../files/relay-ui-unimplemented-features.md`,
+  addendum 2026-12-12 (2)): everything else works on the relay
+  (sync, E2EE, budget create/rename/duplicate/delete/import/
+  export, password, local features incl. experimental reports),
+  is correctly hidden (multi-user, OpenID login, Electron-only
+  Backups), or is external-internet (theme catalog, news, update
+  check — left alone).
+- Newly covered dead entry points, all bank sync, same toast and
+  fail-safe matching as 0.1.9: "Link account" (account ⋮ menu,
+  Bank Sync page rows, mobile list), "Set up bank sync" (Add
+  account modal), "Link bank account" and "Edit setup" (provider
+  cards; unreachable while unconfigured, defence-in-depth;
+  "Edit setup" provider-ancestor scoped like "Set up"), and the
+  account-header "Bank Sync" button (only for accounts linked on
+  a previous server; sidebar/settings nav entries with the same
+  text are links, not buttons, never matched).
+- Deliberately not intercepted: the Bank Sync page itself (lists
+  accounts/link status; its dead buttons are covered),
+  "Edit"/"Unlink account" for previously-linked accounts (work
+  locally), automatic-syncing interval select (pref saves fine;
+  background attempts fail silently), "Add account" (works).
+- Descriptive 404 reasons for every unimplemented API segment:
+  `bank-sync-not-built-into-this-relay` (gocardless, simplefin,
+  pluggyai, akahu, enablebanking, secret),
+  `api-keys-not-built-into-this-relay`,
+  `multi-user-not-built-into-this-relay` (admin),
+  `cors-proxy-not-built-into-this-relay`, alongside the existing
+  OpenID one. Still honest 404s, never 500. POST /api-keys stays
+  405.
+- `/relay` page text updated (Link account / Set up bank sync
+  notice).
+- Tests: 55/55 (22 unit, 25 API, 8 sync), clippy 0 warnings,
+  host E2E 58 PASS + restore drill, install-rollback 45/45,
+  QEMU E2E all checks, live temp-instance check (health/info
+  0.1.10, all descriptive reasons, script `node --check` OK).
+  Not verified without the live UI: same as 0.1.9 (toast in real
+  app/themes, service-worker update flow, Spanish labels).
+- Includes everything in v0.1.9 (built and packaged 2026-12-12,
+  install not yet confirmed — install v0.1.10 instead).
+
 ## 0.1.9 — 2026-12-12 — fail-safe UI notice for dead buttons (M2.9)
 
 - the maintainer approved the injection approach with two conditions:

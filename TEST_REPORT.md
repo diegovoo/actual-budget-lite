@@ -1,6 +1,69 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.10 addendum (2026-12-12, v0.1.10) — full UI sweep, extended notice coverage
+
+**Diagnosis:** the maintainer asked for every other UI button/feature not
+backed by the relay to get the same "not built on purpose"
+notice as M2.9, built first and listed after. Full sweep of the
+pinned 26.12.0 client against the relay's implemented surface
+(classification in `../files/relay-ui-unimplemented-features.md`,
+addendum 2026-12-12 (2)). Everything else works on the relay, is
+correctly hidden (multi-user, OpenID login, Electron-only
+Backups), or is external-internet (theme catalog, news, update
+check). The remaining dead entry points were all bank sync:
+"Link account" (account ⋮ menu, Bank Sync page rows, mobile
+list — all open the provider chooser), "Set up bank sync" (Add
+account modal), "Link bank account" / "Edit setup" (provider
+cards, unreachable while unconfigured), and the account-header
+"Bank Sync" button (only for accounts linked on a previous
+server; nav entries with the same text are links, not buttons).
+
+**Fix:** notice script extended to those five labels (exact
+English label, button-only, provider-ancestor scoping for
+"Set up"/"Edit setup", same toast, same fail-safe properties).
+Deliberately not intercepted: Bank Sync page itself,
+"Edit"/"Unlink account" (work locally), automatic-syncing
+interval select (pref saves; background failures silent),
+"Add account" (works). Every unimplemented API segment now
+returns a descriptive 404 reason
+(`bank-sync-`/`api-keys-`/`multi-user-`/`cors-proxy-`/
+`openid-not-built-into-this-relay`); unknown routes under
+implemented segments and mode/metrics keep `not-found`;
+POST /api-keys stays 405. `/relay` page text updated.
+
+**Tests:** `cargo test --release`: **55 passed, 0 failed** —
+22 unit + 25 API (updated: per-segment descriptive reasons in
+`upstream_api_segments_return_json_404_never_html`, bank-sync
+status/secret reasons and new script labels in
+`relay_notice_injection_and_openid_reason`, API-key revoke and
+unknown-admin reasons, version assertions 0.1.10) + 8 sync.
+Clippy `--release --all-targets`: 0 warnings. Host E2E
+(`e2e/e2e.py`): **all checks passed** (58 PASS) ending
+"Restore drill OK". Install-rollback test: **45/45**. QEMU E2E
+against the ARM binary: **all checks passed**. Live temp
+instance on 127.0.0.1:5007 (host): `/health` version `0.1.10`,
+`/info` build.version `26.12.0` with relayVersion `0.1.10`,
+`POST /openid/enable` → `openid-not-built-into-this-relay`,
+`/secret` + `/gocardless/status` →
+`bank-sync-not-built-into-this-relay`, `/api-keys/abc` →
+`api-keys-not-built-into-this-relay`, `/admin/users` →
+`multi-user-not-built-into-this-relay`, `/cors-proxy/x` →
+`cors-proxy-not-built-into-this-relay`, `/mode` → `not-found`,
+`/` carries the injected script, `/relay-notice.js` contains
+the five new labels (`node --check` OK). ARM binary 2,648,280
+bytes, ELF 32-bit ARM EABI5, interpreter
+`/lib/ld-linux-armhf.so.3`, max glibc GLIBC_2.30 (2.31 pin OK),
+SHA-256
+`8e70640f6401558498f682bb41305fb8bc4c203adf7408db7dc46884e864c3d7`.
+`dist/` 57 MB, `dist/VERSION` = 0.1.10.
+
+**Not verified (needs the live UI on the maintainer's install):** same
+as M2.9 — interception + toast in the real app/themes/mobile
+layout, service-worker update flow, Spanish labels (English
+matching only, fail-safe). Nothing was deployed to the Pi;
+the maintainer installs v0.1.10 himself (instead of v0.1.9).
 
 ## M2.9 addendum (2026-12-12, v0.1.9) — fail-safe UI notice for dead buttons
 

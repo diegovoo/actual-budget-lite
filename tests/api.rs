@@ -545,13 +545,22 @@ async fn upstream_api_segments_return_json_404_never_html() {
         );
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["status"], "error", "GET {uri}");
-        // M2.9: /openid/* carries the descriptive reason the
-        // client interpolates into its error message; every other
-        // unimplemented segment keeps plain `not-found`.
-        let expected_reason = if uri.starts_with("/openid") {
-            "openid-not-built-into-this-relay"
-        } else {
-            "not-found"
+        // M2.9/M2.10: deliberately-unimplemented segments carry
+        // a descriptive "not built into this relay" reason
+        // (OpenID's is interpolated into the client's error
+        // message; the others surface in other clients and
+        // devtools). Unknown routes under implemented segments
+        // and mode/metrics keep plain `not-found`.
+        let expected_reason = match uri.split('/').nth(1).unwrap_or("") {
+            "openid" => "openid-not-built-into-this-relay",
+            "gocardless" | "simplefin" | "pluggyai" | "akahu"
+            | "enablebanking" | "secret" => {
+                "bank-sync-not-built-into-this-relay"
+            }
+            "api-keys" => "api-keys-not-built-into-this-relay",
+            "admin" => "multi-user-not-built-into-this-relay",
+            "cors-proxy" => "cors-proxy-not-built-into-this-relay",
+            _ => "not-found",
         };
         assert_eq!(body["reason"], expected_reason, "GET {uri}");
     }
@@ -614,7 +623,9 @@ async fn api_keys_stub_and_relay_page() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["reason"], "not-found");
+    // M2.10: descriptive reason, like the other unimplemented
+    // segments.
+    assert_eq!(body["reason"], "api-keys-not-built-into-this-relay");
 
     // /relay: plain HTML, no auth, names the unsupported features.
     let (status, text, content_type) = call_raw(
@@ -1029,13 +1040,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.9");
+    assert_eq!(body["relayVersion"], "0.1.10");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.9");
+    assert_eq!(body["version"], "0.1.10");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1193,9 +1204,17 @@ async fn trailing_slash_api_fallback_and_get_server_prefs_m2_2() {
             .contains("application/json"));
         let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8_lossy(&bytes);
+        // M2.10: unknown /admin/* is multi-user territory and
+        // gets the descriptive reason; unknown routes under
+        // implemented segments keep plain `not-found`.
+        let expected_reason = if uri.starts_with("/admin") {
+            "multi-user-not-built-into-this-relay"
+        } else {
+            "not-found"
+        };
         assert_eq!(
             serde_json::from_str::<Value>(&text).unwrap()["reason"],
-            "not-found",
+            expected_reason,
             "GET {uri}"
         );
         assert!(!text.contains("<html"), "GET {uri} must never return HTML");
@@ -1612,10 +1631,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.9");
+    assert_eq!(body["relayVersion"], "0.1.10");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.9");
+    assert_eq!(body["version"], "0.1.10");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.
@@ -1825,15 +1844,29 @@ async fn relay_notice_injection_and_openid_reason() {
             "POST {uri}"
         );
     }
-    // Bank-sync segments keep the plain honest reason (their
-    // error mapper swallows it; the notice script covers them).
-    let (status, body) = call(
-        &app,
-        json_req("POST", "/secret", serde_json::json!({})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["reason"], "not-found");
+    // M2.10: bank-sync segments get the descriptive reason too
+    // (the web client's error mapper swallows it and the notice
+    // script covers the buttons, but other clients/devtools
+    // show it). Still an honest 404, never 500.
+    for uri in [
+        "/secret",
+        "/gocardless/status",
+        "/simplefin/status",
+        "/pluggyai/status",
+        "/akahu/status",
+        "/enablebanking/status",
+    ] {
+        let (status, body) = call(
+            &app,
+            json_req("POST", uri, serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}: {body}");
+        assert_eq!(
+            body["reason"], "bank-sync-not-built-into-this-relay",
+            "POST {uri}"
+        );
+    }
 
     // index.html injection on /, /index.html and SPA deep links.
     for uri in ["/", "/index.html", "/login", "/budget/some-id"] {
@@ -1894,6 +1927,13 @@ async fn relay_notice_injection_and_openid_reason() {
         "Enable Banking",
         "isn't part of this relay",
         "aren't part of this relay",
+        // M2.10 extended bank-sync coverage: every other entry
+        // point into bank sync in client 26.12.0.
+        "Edit setup",
+        "Link account",
+        "Set up bank sync",
+        "Link bank account",
+        "Bank Sync",
     ] {
         assert!(text.contains(needle), "notice script must contain {needle:?}");
     }

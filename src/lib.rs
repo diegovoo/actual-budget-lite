@@ -36,7 +36,12 @@
 //!   revision rewritten so existing installs pick the injection
 //!   up. If a future client renames the button labels, nothing
 //!   matches and behaviour reverts to the plain honest errors —
-//!   no rebuild needed at upgrade time.
+//!   no rebuild needed at upgrade time. M2.10, v0.1.10 extends
+//!   coverage to every other bank-sync entry point ("Link
+//!   account", "Set up bank sync", "Link bank account", "Edit
+//!   setup", account-header "Bank Sync") after a full UI sweep,
+//!   and gives every unimplemented API segment a descriptive
+//!   "not-built-into-this-relay" 404 reason.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
 //!   `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
 //!   for `application/encrypted-file` uploads — upstream's
@@ -293,13 +298,27 @@ async fn fallback_handler(
         // OpenID error mapper interpolates it, so the UI shows
         // "(ref: openid-not-built-into-this-relay)" instead of
         // "(ref: not-found)". Never HTTP 500 here — the client
-        // forces that reason to "internal". (Bank sync swallows
-        // the reason in its error mapper, so it keeps `not-found`
-        // and is covered by the notice script instead.)
-        let reason = if first_segment == "openid" {
-            "openid-not-built-into-this-relay"
-        } else {
-            "not-found"
+        // forces that reason to "internal".
+        // M2.10: every deliberately-unimplemented segment gets
+        // the same treatment. The web client's bank-sync and
+        // API-key error mappers swallow the reason (covered by
+        // the notice script instead), but other clients and
+        // devtools show it, and "not built on purpose" must be
+        // distinguishable from "broken" everywhere. Still an
+        // honest 404 either way — only the reason string is
+        // more specific. Unknown routes under implemented
+        // segments (account/sync/info/health) and mode/metrics
+        // keep plain `not-found`.
+        let reason = match first_segment {
+            "openid" => "openid-not-built-into-this-relay",
+            "gocardless" | "simplefin" | "pluggyai" | "akahu"
+            | "enablebanking" | "secret" => {
+                "bank-sync-not-built-into-this-relay"
+            }
+            "api-keys" => "api-keys-not-built-into-this-relay",
+            "admin" => "multi-user-not-built-into-this-relay",
+            "cors-proxy" => "cors-proxy-not-built-into-this-relay",
+            _ => "not-found",
         };
         return (
             StatusCode::NOT_FOUND,

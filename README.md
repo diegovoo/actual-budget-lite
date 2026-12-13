@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.9 (M2.9 fail-safe UI notice for dead buttons)
+# actual-relay — M1+M2, v0.1.10 (M2.10 extended dead-button notice coverage)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -17,8 +17,9 @@ built and packaged, not yet installed; v0.1.4 built and packaged
 built and packaged 2026-12-10, skipped; v0.1.8 built and
 packaged 2026-12-10, installed 2026-12-12 and confirmed working
 with end-to-end encryption on; v0.1.9 built and packaged
-2026-12-12, not yet installed — install v0.1.9 when convenient,
-it includes all of v0.1.8).**
+2026-12-12, not yet installed; v0.1.10 built and packaged
+2026-12-12, not yet installed — install v0.1.10 when convenient,
+it includes all of v0.1.9).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so
@@ -352,6 +353,42 @@ Actual version. Not verified without the live UI: toast
 appearance in themes and the service-worker update flow
 (incl. the one-time "update ready" prompt) on an existing
 install.
+
+**M2.10 (2026-12-12, v0.1.10) — full UI sweep, extended notice
+coverage.** the maintainer asked for every other button that is not backed
+by the relay to get the same "not built on purpose" notice, built
+without a prior approval list. Full sweep of the pinned 26.12.0
+client (classification in
+`../files/relay-ui-unimplemented-features.md`, addendum
+2026-12-12 (2)): everything else either works on the relay
+(sync, E2EE, budget create/rename/duplicate/delete/import/export,
+password, local features incl. experimental reports), is correctly
+hidden (multi-user, OpenID login, Electron-only Backups), or is an
+external-internet feature (theme catalog, news, update check —
+left alone). The remaining dead entry points were all bank sync:
+"Link account" (account ⋮ menu, Bank Sync page rows, mobile list),
+"Set up bank sync" (Add account modal), "Link bank account" and
+"Edit setup" (provider cards; unreachable while unconfigured,
+covered as defence-in-depth) and the account-header "Bank Sync"
+button (only for accounts linked on a previous server; the
+sidebar/settings nav entries with the same text are links, not
+buttons, and are never matched). The notice script now intercepts
+all of them with the same toast and the same fail-safe properties
+as M2.9. Deliberately not intercepted: the Bank Sync page itself
+(it lists accounts/link status; its dead buttons are covered),
+"Edit"/"Unlink account" for previously-linked accounts (they work
+locally), and the automatic-syncing interval select (the pref
+saves fine; background attempts fail silently). Also, every
+deliberately-unimplemented API segment now returns a descriptive
+404 reason — `bank-sync-not-built-into-this-relay`,
+`api-keys-not-built-into-this-relay`,
+`multi-user-not-built-into-this-relay`,
+`cors-proxy-not-built-into-this-relay`, alongside the existing
+OpenID one — so other clients and devtools also show "not built
+on purpose" instead of `not-found` (the web client's bank-sync /
+API-key error mappers swallow reasons; the notice script covers
+those buttons). POST /api-keys stays 405. Includes all of v0.1.9;
+install v0.1.10 instead of v0.1.9.
 
 ## What M1+M2 does
 
