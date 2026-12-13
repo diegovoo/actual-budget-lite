@@ -1,0 +1,35 @@
+# actual-relay.service — systemd unit for the Rust Actual Budget relay.
+# Installed by install.sh to /etc/systemd/system/actual-relay.service.
+#
+# Security notes:
+# * Runs as the unprivileged `actual` system user; it can only write
+#   to /data (its data dir) and read /opt/actual-relay.
+# * No network namespaces / sandboxing beyond that in M1+M2 — the relay
+#   itself only listens on TCP 5006 and serves LAN/Tailscale clients.
+#   NEVER port-forward 5006 to the internet.
+# * Logs go to the journal: `sudo journalctl -u actual-relay -f`.
+# * Restart=always: the Pi is meant to keep this up 24/7.
+[Unit]
+Description=Actual Budget Rust sync relay (M1+M2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=actual
+Group=actual
+WorkingDirectory=/opt/actual-relay
+ExecStart=/opt/actual-relay/actual-relay --data-dir /data --web-dir /opt/actual-relay/web --host 0.0.0.0 --port 5006
+Environment=ACTUAL_DATA_DIR=/data
+Restart=always
+RestartSec=5
+# Keep the relay's memory footprint small on a 512 MB Pi.
+MemoryMax=128M
+# The relay only needs its data dir writable.
+ProtectSystem=strict
+ReadWritePaths=/data
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

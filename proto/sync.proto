@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+// Verified 2026-12-08 from upstream actualbudget/actual master:
+//   packages/crdt/src/proto/sync.proto
+// Cross-checked against Actuali's copy:
+//   Actuali/Actuali/Resources/sync.proto
+// Both agree on every field number. Upstream additionally has
+// `reserved 4;` in SyncRequest (a removed field — do not reuse 4).
+//
+// M0 STATUS: this file is documentation / groundwork only. No Rust
+// protobuf types are generated from it yet and POST /sync/sync is a
+// 501 stub. M1 will generate types with prost-build from this file
+// and round-trip a real SyncRequest against the official client
+// before trusting the relay's sync path.
+
+message EncryptedData {
+  bytes iv = 1;
+  bytes authTag = 2;
+  bytes data = 3;
+}
+
+message Message {
+  string dataset = 1;
+  string row = 2;
+  string column = 3;
+  string value = 4;
+}
+
+message MessageEnvelope {
+  string timestamp = 1;
+  bool isEncrypted = 2;
+  bytes content = 3;
+}
+
+message SyncRequest {
+  reserved 4;
+
+  repeated MessageEnvelope messages = 1;
+  string fileId = 2;
+  string groupId = 3;
+  string keyId = 5;
+  string since = 6;
+}
+
+message SyncResponse {
+  repeated MessageEnvelope messages = 1;
+  string merkle = 2;
+}

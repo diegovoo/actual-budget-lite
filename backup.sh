@@ -1,0 +1,79 @@
+#!/bin/sh
+# backup.sh — back up the relay's data on the Pi.
+#
+# What it backs up (all under /data):
+#   * server-files/account.sqlite  — password hash, sessions, file registry
+#   * user-files/<file-id>.blob   — the budget files themselves
+#   * user-files/group-*.sqlite    — per-group sync message logs + Merkle tries
+#
+# How: SQLite databases are copied with the online backup API
+# (python3's sqlite3 module), which is safe while the relay is
+# running — a plain `cp` of a live WAL database can produce a torn
+# copy. Budget blobs are then copied as-is. Everything is packed
+# into one timestamped tar.gz in /data/backups, and only the newest
+# 7 backups are kept (about one week of daily backups).
+#
+# Run by the systemd timer (actual-relay-backup.timer, daily 03:00),
+# or by hand:  sudo /opt/actual-relay/backup.sh
+# Restore: stop the relay, unpack a backup over /data, start it.
+#   sudo systemctl stop actual-relay
+#   sudo tar -xzf /data/backups/actual-relay-<stamp>.tar.gz -C /
+#   sudo chown -R actual:actual /data
+#   sudo systemctl start actual-relay
+# Backups live on the same SD card, so they protect against
+# accidental deletion/corruption — not against the card itself
+# dying. Copy /data/backups off the Pi (laptop, NAS) for real safety.
+set -eu
+
+DATA_DIR=${ACTUAL_DATA_DIR:-/data}
+BACKUP_DIR="$DATA_DIR/backups"
+STAMP=$(date +%Y%m%d-%H%M%S)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT INT TERM
+
+mkdir -p "$BACKUP_DIR"
+
+# Online backup of every SQLite DB (account + per-group sync logs).
+# The relay keeps running; sqlite3's backup API gives a consistent
+# snapshot even while sync writes are happening.
+python3 - "$DATA_DIR" "$WORK" <<'PYEOF'
+import glob
+import os
+import sqlite3
+import sys
+
+data_dir, work = sys.argv[1], sys.argv[2]
+dbs = [os.path.join(data_dir, "server-files", "account.sqlite")]
+dbs += sorted(glob.glob(os.path.join(data_dir, "user-files", "group-*.sqlite")))
+for src in dbs:
+    if not os.path.exists(src):
+        continue
+    rel = os.path.relpath(src, data_dir)
+    dst = os.path.join(work, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    try:
+        with sqlite3.connect(dst) as out:
+            con.backup(out)
+    finally:
+        con.close()
+    print(f"backed up {rel}")
+PYEOF
+
+# Budget blobs (immutable once uploaded, so a plain copy is fine).
+# Blob names are `<file-id>.blob`; in-progress uploads land in
+# `.<file-id>.blob.tmp-<pid>` and are deliberately not matched.
+mkdir -p "$WORK/user-files"
+for blob in "$DATA_DIR"/user-files/*.blob; do
+    [ -e "$blob" ] || continue
+    cp "$blob" "$WORK/user-files/"
+done
+
+ARCHIVE="$BACKUP_DIR/actual-relay-$STAMP.tar.gz"
+tar -czf "$ARCHIVE" -C "$WORK" .
+chmod 0600 "$ARCHIVE"
+echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
+
+# Keep only the newest 7 backups.
+ls -t "$BACKUP_DIR"/actual-relay-*.tar.gz | tail -n +8 | xargs -r rm -f
+echo "backups kept: $(ls "$BACKUP_DIR" | wc -l)"

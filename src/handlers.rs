@@ -1,0 +1,926 @@
+//! HTTP handlers (M0 + M1 + M2).
+//!
+//! Wire shapes were verified 2026-12-08 against upstream master
+//! (`packages/sync-server/src/app-account.js` and
+//! `packages/sync-server/src/app-sync.ts`, plus
+//! `packages/sync-server/src/sync-simple.ts` and
+//! `packages/sync-server/src/app-sync/validation.ts` for M1/M2):
+//!
+//! * `POST /account/login` — body `{"password": "..."}` (an optional
+//!   `loginMethod` other than `"password"` is rejected: this relay is
+//!   password-only, no OpenID). Success:
+//!   `{"status":"ok","data":{"token":"<uuid>"}}`. Failure: HTTP 400
+//!   `{"status":"error","reason":"invalid-password"}` (or
+//!   `"password-not-set"` before bootstrap, `"too-many-requests"`).
+//! * `GET /account/validate` — header `X-Actual-Token`. Success:
+//!   `{"status":"ok","data":{"validated":true,"userName":"","permission":"ADMIN","userId":"admin","displayName":null,"loginMethod":"password","passwordNeedsUpgrade":false,"prefs":{}}}`.
+//!   No/invalid token: HTTP 401 `{"status":"error","reason":"unauthorized"}`.
+//! * `POST /account/bootstrap` — body `{"password": "..."}`. Only
+//!   works before a password exists; afterwards HTTP 400
+//!   `{"status":"error","reason":"already-bootstrapped"}`.
+//! * `GET /account/needs-bootstrap` —
+//!   `{"status":"ok","data":{"bootstrapped":bool,"loginMethod":"password","availableLoginMethods":[{"method":"password"}],"multiuser":false}}`.
+//! * `POST /account/logout` — body `{"token": "..."}` → `{"status":"ok","data":{}}`.
+//! * `POST /account/change-password` — authenticated, body
+//!   `{"password": "<new>", "currentPassword": "<current>"}`. The
+//!   current password is always required (this is the fix for the
+//!   CVE-2026-33318 pattern: never let a session alone overwrite the
+//!   password hash).
+//! * `GET /sync/list-user-files` —
+//!   `{"status":"ok","data":[{"deleted":0,"fileId":"…","groupId":"…","name":"…","encryptKeyId":null,"owner":"admin","usersWithAccess":[{"userId":"admin","owner":true}]}]}`.
+//! * `GET /sync/download-user-file` — header `X-Actual-File-Id`,
+//!   raw blob bytes, `Content-Disposition: attachment;filename=<id>`.
+//!   Missing/invalid id or unknown file: HTTP 400, matching upstream
+//!   (`'Single file ID is required'` / `'invalid fileId'` /
+//!   `'User or file not found'`).
+//! * `POST /sync/upload-user-file` — headers `X-Actual-Name`
+//!   (URL-encoded budget name, required), `X-Actual-File-Id`
+//!   (required, UUID), optional `X-Actual-Group-Id`,
+//!   `X-Actual-Encrypt-Meta` (JSON, `{"keyId": "…"}`),
+//!   `X-Actual-Format`. Body: raw blob bytes, 20 MB limit.
+//!   Success: `{"status":"ok","groupId":"<uuid>"}`. New files get a
+//!   fresh group id; re-uploads keep theirs. The blob is written to a
+//!   temp file and atomically renamed (upstream's `atomicWriteFile`).
+//!   Re-uploads are validated like upstream
+//!   (`validateUploadedFile`): a different group id → 400
+//!   `'file-has-reset'`, a different key id → 400
+//!   `'file-has-new-key'`.
+//! * `POST /sync/sync` — raw protobuf `SyncRequest` (Content-Type
+//!   `application/actual-sync`, 20 MB limit for that type, 50 MB
+//!   for encrypted payloads), raw protobuf `SyncResponse` back,
+//!   `Content-Type: application/actual-sync`,
+//!   `X-ACTUAL-SYNC-METHOD: simple`. `since` is required (else
+//!   HTTP 422 `since-required`); a bad protobuf body is HTTP 500
+//!   `internal-error`; a rejected message batch is HTTP 400 with
+//!   the plain reason (`invalid-timestamp` / `clock-drift`);
+//!   file/group/key validation failures are HTTP 400 with the
+//!   plain upstream reason (`file-old-version`,
+//!   `file-needs-upload`, `file-key-mismatch`, `file-has-reset`,
+//!   `file-has-new-key`). See `sync_store.rs` for the storage.
+//! * `GET /sync/get-user-file-info` — header `X-Actual-File-Id` →
+//!   `{"status":"ok","data":{"deleted":0,"fileId":"…","groupId":"…","name":"…","encryptMeta":null|{…},"usersWithAccess":[…]}}`.
+//! * `POST /sync/update-user-filename` — body
+//!   `{"fileId": "…", "name": "…"}` → `{"status":"ok"}`.
+//! * `POST /sync/delete-user-file` — body `{"fileId": "…"}`;
+//!   missing fileId → HTTP 422 `fileId-required`; owner only;
+//!   marks the file deleted (upstream soft-deletes) → `{"status":"ok"}`.
+//! * `POST /sync/reset-user-file` — body `{"fileId": "…"}`;
+//!   owner only; clears the group id and deletes the group sync
+//!   DB → `{"status":"ok"}`.
+//! * `POST /sync/user-get-key` — body `{"fileId": "…"}` →
+//!   `{"status":"ok","data":{"id":<keyId>,"salt":<salt>,"test":<test>}}`.
+//! * `POST /sync/user-create-key` — body
+//!   `{"fileId": "…", "keyId": "…", "keySalt": "…", "testContent": "…"}`;
+//!   owner only; stores key id + salt + test ciphertext (the
+//!   server never sees the key itself) → `{"status":"ok"}`.
+//!
+//! All `/sync/*` routes (and `/account/validate`,
+//! `/account/change-password`) require a valid `X-Actual-Token`.
+//! There is deliberately NO bank-sync route anywhere in this file.
+
+use crate::account_db::BudgetFile;
+use crate::auth;
+use crate::config::MAX_UPLOAD_BYTES;
+use crate::proto::sync::{SyncRequest, SyncResponse};
+use crate::state::AppState;
+use crate::sync_store::{self, SyncError};
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use prost::Message as ProstMessage;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const ADMIN_USER_ID: &str = "admin";
+
+type App = Arc<AppState>;
+
+#[derive(Serialize)]
+pub struct ErrorBody {
+    pub status: &'static str,
+    pub reason: &'static str,
+}
+
+fn err(status: StatusCode, reason: &'static str) -> (StatusCode, Json<ErrorBody>) {
+    (status, Json(ErrorBody { status: "error", reason }))
+}
+
+/// Validate a session token from `X-Actual-Token`. Returns the user id.
+fn require_session(state: &App, headers: &HeaderMap) -> Result<String, (StatusCode, Json<ErrorBody>)> {
+    let token = headers
+        .get("x-actual-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if token.is_empty() {
+        return Err(err(StatusCode::UNAUTHORIZED, "unauthorized"));
+    }
+    let db = state.db.lock().unwrap();
+    match db.validate_token(token) {
+        Ok(Some(user_id)) => Ok(user_id),
+        Ok(None) => Err(err(StatusCode::UNAUTHORIZED, "unauthorized")),
+        Err(e) => {
+            tracing::error!("validate_token failed: {e}");
+            Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))
+        }
+    }
+}
+
+fn valid_uuid(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok()
+}
+
+fn client_ip(headers: &HeaderMap) -> String {
+    // Axum gives us the peer address only via ConnectInfo; the
+    // handlers use the header as a best-effort rate-limit key and
+    // fall back to a single bucket when absent. Good enough for a
+    // LAN-only, single-user relay.
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+// -- health ------------------------------------------------------------
+
+pub async fn health() -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "name": "actual-relay",
+        "version": env!("CARGO_PKG_VERSION"),
+        "milestone": "M1+M2",
+        "sync": "implemented",
+        "target": "armv6",
+    }))
+}
+
+// -- account -----------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct PasswordBody {
+    password: Option<String>,
+    #[serde(rename = "loginMethod")]
+    login_method: Option<String>,
+}
+
+pub async fn needs_bootstrap(State(state): State<App>) -> Json<serde_json::Value> {
+    let bootstrapped = state.db.lock().unwrap().is_bootstrapped().unwrap_or(false);
+    Json(json!({
+        "status": "ok",
+        "data": {
+            "bootstrapped": bootstrapped,
+            "loginMethod": "password",
+            "availableLoginMethods": [{"method": "password"}],
+            "multiuser": false,
+        },
+    }))
+}
+
+pub async fn bootstrap(
+    State(state): State<App>,
+    Json(body): Json<PasswordBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let password = body.password.unwrap_or_default();
+    if !auth::is_valid_password(&password) {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
+    }
+    let db = state.db.lock().unwrap();
+    if db.is_bootstrapped().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))? {
+        return Err(err(StatusCode::BAD_REQUEST, "already-bootstrapped"));
+    }
+    let hash = auth::hash_password(&password)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    db.set_password_hash(&hash)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(Json(json!({ "status": "ok", "data": {} })))
+}
+
+pub async fn login(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    if let Some(method) = &body.login_method {
+        if method != "password" {
+            return Err(err(StatusCode::BAD_REQUEST, "invalid-login-method"));
+        }
+    }
+    let key = client_ip(&headers);
+    if !state.rate_limiter.allow(&key) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, "too-many-requests"));
+    }
+    let password = body.password.unwrap_or_default();
+    let hash = {
+        let db = state.db.lock().unwrap();
+        db.password_hash()
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+    };
+    let Some(hash) = hash else {
+        return Err(err(StatusCode::BAD_REQUEST, "password-not-set"));
+    };
+    if !auth::verify_password(&hash, &password) {
+        state.rate_limiter.record_failure(&key);
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
+    }
+    state.rate_limiter.record_success(&key);
+    let token = auth::new_token();
+    {
+        let db = state.db.lock().unwrap();
+        db.create_session(&token, ADMIN_USER_ID)
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    }
+    Ok(Json(json!({ "status": "ok", "data": { "token": token } })))
+}
+
+pub async fn validate(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    Ok(Json(json!({
+        "status": "ok",
+        "data": {
+            "validated": true,
+            "userName": "",
+            "permission": "ADMIN",
+            "userId": user_id,
+            "displayName": null,
+            "loginMethod": "password",
+            "passwordNeedsUpgrade": false,
+            "prefs": {},
+        },
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct LogoutBody {
+    token: Option<String>,
+}
+
+pub async fn logout(
+    State(state): State<App>,
+    Json(body): Json<LogoutBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let Some(token) = body.token.filter(|t| !t.is_empty()) else {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-token"));
+    };
+    state
+        .db
+        .lock()
+        .unwrap()
+        .delete_session(&token)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(Json(json!({ "status": "ok", "data": {} })))
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordBody {
+    password: Option<String>,
+    #[serde(rename = "currentPassword")]
+    current_password: Option<String>,
+}
+
+pub async fn change_password(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<ChangePasswordBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let _user_id = require_session(&state, &headers)?;
+    let current = body.current_password.unwrap_or_default();
+    let new = body.password.unwrap_or_default();
+    if !auth::is_valid_password(&new) {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
+    }
+    let hash = {
+        let db = state.db.lock().unwrap();
+        db.password_hash()
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+    };
+    let Some(hash) = hash else {
+        return Err(err(StatusCode::BAD_REQUEST, "password-not-set"));
+    };
+    if !auth::verify_password(&hash, &current) {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-current-password"));
+    }
+    let new_hash = auth::hash_password(&new)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    state
+        .db
+        .lock()
+        .unwrap()
+        .set_password_hash(&new_hash)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(Json(json!({ "status": "ok", "data": {} })))
+}
+
+// -- sync: files -------------------------------------------------------
+
+fn file_to_json(file: &BudgetFile) -> serde_json::Value {
+    json!({
+        "deleted": if file.deleted { 1 } else { 0 },
+        "fileId": file.id,
+        "groupId": file.group_id,
+        "name": file.name,
+        "encryptKeyId": file.encrypt_key_id,
+        "owner": file.owner,
+        "usersWithAccess": [{ "userId": file.owner, "owner": true }],
+    })
+}
+
+pub async fn list_user_files(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let _user_id = require_session(&state, &headers)?;
+    let files = state
+        .db
+        .lock()
+        .unwrap()
+        .list_files()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(Json(json!({
+        "status": "ok",
+        "data": files.iter().map(file_to_json).collect::<Vec<_>>(),
+    })))
+}
+
+fn file_id_header(headers: &HeaderMap) -> Result<String, Response> {
+    match headers.get("x-actual-file-id").and_then(|v| v.to_str().ok()) {
+        None => Err((StatusCode::BAD_REQUEST, "Single file ID is required").into_response()),
+        Some(id) if !valid_uuid(id) => {
+            Err((StatusCode::BAD_REQUEST, "invalid fileId").into_response())
+        }
+        Some(id) => Ok(id.to_string()),
+    }
+}
+
+pub async fn download_user_file(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let _user_id = require_session(&state, &headers).map_err(|e| e.into_response())?;
+    let file_id = file_id_header(&headers)?;
+    let file = {
+        let db = state.db.lock().unwrap();
+        db.get_file(&file_id)
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response())?
+    };
+    let Some(file) = file.filter(|f| !f.deleted) else {
+        return Err((StatusCode::BAD_REQUEST, "User or file not found").into_response());
+    };
+    let path = state.config.user_file_path(&file.id);
+    let bytes = std::fs::read(&path)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "User or file not found").into_response())?;
+    let mut response = Response::new(axum::body::Body::from(bytes));
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        format!("attachment;filename={}", file.id)
+            .parse()
+            .unwrap_or_else(|_| header::HeaderValue::from_static("attachment")),
+    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/octet-stream"));
+    Ok(response)
+}
+
+pub async fn upload_user_file(
+    State(state): State<App>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let _user_id = require_session(&state, &headers)?;
+    if body.len() > MAX_UPLOAD_BYTES {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large"));
+    }
+    let name_header = match headers.get("x-actual-name").and_then(|v| v.to_str().ok()) {
+        None => return Err(err(StatusCode::BAD_REQUEST, "single-x-actual-name-required")),
+        Some(v) => v.to_string(),
+    };
+    // Upstream URL-decodes the name; a malformed escape is a bad request.
+    let name = percent_decode(&name_header)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "invalid-name"))?;
+    let file_id = match headers.get("x-actual-file-id").and_then(|v| v.to_str().ok()) {
+        None => return Err(err(StatusCode::BAD_REQUEST, "fileId-required")),
+        Some(id) if !valid_uuid(id) => return Err(err(StatusCode::BAD_REQUEST, "invalid-fileId")),
+        Some(id) => id.to_string(),
+    };
+    let group_id_header = headers
+        .get("x-actual-group-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    if let Some(g) = &group_id_header {
+        if !valid_uuid(g) {
+            return Err(err(StatusCode::BAD_REQUEST, "invalid-groupId"));
+        }
+    }
+    let encrypt_meta = headers
+        .get("x-actual-encrypt-meta")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let encrypt_key_id = encrypt_meta.as_deref().and_then(|m| {
+        serde_json::from_str::<serde_json::Value>(m)
+            .ok()
+            .and_then(|v| v.get("keyId")?.as_str().map(str::to_string))
+    });
+    let sync_version = headers
+        .get("x-actual-format")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let existing = {
+        let db = state.db.lock().unwrap();
+        db.get_file(&file_id)
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+    };
+    if let Some(existing) = &existing {
+        if existing.deleted {
+            return Err(err(StatusCode::BAD_REQUEST, "file-not-found"));
+        }
+        // Upstream `validateUploadedFile`: a re-upload for a
+        // different group, or encrypted with a different key, is
+        // rejected. (One deliberate leniency: upstream also
+        // rejects a re-upload that sends *no* group id at all,
+        // because it compares `null` against the stored group id;
+        // this relay only checks when the header is present, so
+        // header-less re-uploads keep the existing group. The real
+        // client always sends the header, so this never matters
+        // for it.)
+        if let Some(g) = &group_id_header {
+            if Some(g.as_str()) != existing.group_id.as_deref() {
+                return Err(err(StatusCode::BAD_REQUEST, "file-has-reset"));
+            }
+        }
+        if encrypt_key_id != existing.encrypt_key_id {
+            return Err(err(StatusCode::BAD_REQUEST, "file-has-new-key"));
+        }
+    }
+
+    // Atomic write: temp file in the same directory, fsync, rename.
+    let dest = state.config.user_file_path(&file_id);
+    std::fs::create_dir_all(&state.config.user_files_dir)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    let tmp = state
+        .config
+        .user_files_dir
+        .join(format!(".{file_id}.blob.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, &body)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    {
+        let f = std::fs::File::open(&tmp)
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+        let _ = f.sync_all();
+    }
+    std::fs::rename(&tmp, &dest)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+
+    // Group id: prefer the client's header, else keep the existing
+    // file's group, else mint a fresh one for a new file.
+    let group_id = group_id_header
+        .clone()
+        .or_else(|| existing.as_ref().and_then(|f| f.group_id.clone()))
+        .or_else(|| Some(Uuid::new_v4().to_string()));
+    let record = BudgetFile {
+        id: file_id,
+        group_id: group_id.clone(),
+        name,
+        owner: ADMIN_USER_ID.to_string(),
+        encrypt_key_id,
+        encrypt_meta,
+        encrypt_salt: None,
+        encrypt_test: None,
+        sync_version,
+        deleted: false,
+    };
+    state
+        .db
+        .lock()
+        .unwrap()
+        .upsert_file(&record)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+
+    Ok(Json(json!({ "status": "ok", "groupId": group_id })))
+}
+
+/// Minimal `%XX` URL decoding (enough for the `X-Actual-Name` header,
+/// which upstream decodes with `decodeURIComponent`). Returns `None`
+/// on a malformed escape or invalid UTF-8.
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return None;
+                }
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+                let byte = u8::from_str_radix(hex, 16).ok()?;
+                out.push(byte);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+// -- sync: M1 --------------------------------------------------------
+///
+/// `POST /sync/sync` — ported from upstream `app-sync.ts` +
+/// `sync-simple.ts`. The request body is a raw protobuf
+/// `SyncRequest`; the response is a raw protobuf `SyncResponse`.
+/// Envelopes are stored and returned verbatim — the relay never
+/// decodes `content`, so E2EE ciphertext passes through untouched.
+///
+/// Upstream sync body limits: 20 MB for `application/actual-sync`,
+/// 50 MB for encrypted-file payloads (the route layer allows 50 MB;
+/// the 20 MB check for plain sync bodies is done here).
+const MAX_SYNC_BYTES: usize = 20 * 1024 * 1024;
+const MAX_SYNC_ENCRYPTED_BYTES: usize = 50 * 1024 * 1024;
+
+fn plain_text(status: StatusCode, text: &'static str) -> Response {
+    (status, text).into_response()
+}
+
+/// Upstream `validateSyncedFile` (validation.ts): the file must be
+/// on sync format version 2+, have a group id (i.e. not be awaiting
+/// an upload after a reset), have a matching encryption key, belong
+/// to the group the client is syncing, and use the registered key.
+/// Returns the plain-text reason upstream sends on failure.
+fn validate_synced_file(
+    file: &BudgetFile,
+    group_id: Option<&str>,
+    key_id: Option<&str>,
+) -> Option<&'static str> {
+    let version_ok = file
+        .sync_version
+        .as_deref()
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|v| v >= 2)
+        .unwrap_or(false);
+    if !version_ok {
+        return Some("file-old-version");
+    }
+    if file.group_id.is_none() {
+        return Some("file-needs-upload");
+    }
+    let uploaded_key_id = file.encrypt_meta.as_deref().and_then(|m| {
+        serde_json::from_str::<serde_json::Value>(m)
+            .ok()
+            .and_then(|v| v.get("keyId")?.as_str().map(str::to_string))
+    });
+    if uploaded_key_id != file.encrypt_key_id {
+        return Some("file-key-mismatch");
+    }
+    if group_id != file.group_id.as_deref() {
+        return Some("file-has-reset");
+    }
+    if key_id != file.encrypt_key_id.as_deref() {
+        return Some("file-has-new-key");
+    }
+    None
+}
+
+pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> Response {
+    let user_id = match require_session(&state, &headers) {
+        Ok(u) => u,
+        Err(e) => return e.into_response(),
+    };
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if content_type.starts_with("application/actual-sync") && body.len() > MAX_SYNC_BYTES {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response();
+    }
+    if body.len() > MAX_SYNC_ENCRYPTED_BYTES {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response();
+    }
+    let request = match SyncRequest::decode(&body[..]) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("failed to decode SyncRequest: {e}");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "status": "error", "reason": "internal-error" })),
+            )
+                .into_response();
+        }
+    };
+    if request.since.is_empty() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "details": "since-required",
+                "reason": "unprocessable-entity",
+                "status": "error",
+            })),
+        )
+            .into_response();
+    }
+    let file_id = request.file_id.clone();
+    if file_id.is_empty() || !valid_uuid(&file_id) {
+        return plain_text(StatusCode::BAD_REQUEST, "invalid fileId");
+    }
+    let file = match state.db.lock().unwrap().get_file(&file_id) {
+        Ok(Some(f)) if !f.deleted => f,
+        Ok(_) => return plain_text(StatusCode::BAD_REQUEST, "file-not-found"),
+        Err(e) => {
+            tracing::error!("get_file failed: {e}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
+        }
+    };
+    // Single-user relay: the owner is always `admin`; the check is
+    // here so the endpoint is safe the moment the relay is ever
+    // exposed beyond the LAN (spec §4, CVE-2026-27638).
+    if file.owner != user_id && user_id != ADMIN_USER_ID {
+        return plain_text(StatusCode::FORBIDDEN, "file-access-not-allowed");
+    }
+    let group_id = if request.group_id.is_empty() {
+        None
+    } else {
+        Some(request.group_id.as_str())
+    };
+    let key_id = if request.key_id.is_empty() {
+        None
+    } else {
+        Some(request.key_id.as_str())
+    };
+    if let Some(reason) = validate_synced_file(&file, group_id, key_id) {
+        return plain_text(StatusCode::BAD_REQUEST, reason);
+    }
+    let group_id = file.group_id.clone().unwrap_or_default();
+    match sync_store::sync_group(
+        &state.config.user_files_dir,
+        &group_id,
+        &request.messages,
+        &request.since,
+    ) {
+        Ok((trie, new_messages)) => {
+            let response = SyncResponse {
+                messages: new_messages,
+                merkle: trie.to_json_string(),
+            };
+            let bytes = response.encode_to_vec();
+            let mut res = Response::new(axum::body::Body::from(bytes));
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/actual-sync"),
+            );
+            res.headers_mut().insert(
+                "X-ACTUAL-SYNC-METHOD",
+                header::HeaderValue::from_static("simple"),
+            );
+            tracing::info!(
+                "sync file={} group={} uploaded={} returned={} merkle={}",
+                file_id,
+                group_id,
+                request.messages.len(),
+                response.messages.len(),
+                response.merkle
+            );
+            res
+        }
+        Err(SyncError::InvalidTimestamp) => plain_text(StatusCode::BAD_REQUEST, "invalid-timestamp"),
+        Err(SyncError::ClockDrift) => plain_text(StatusCode::BAD_REQUEST, "clock-drift"),
+        Err(SyncError::InvalidGroupId) => plain_text(StatusCode::BAD_REQUEST, "invalid groupId"),
+        Err(e) => {
+            tracing::error!("sync failed: {e}");
+            err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response()
+        }
+    }
+}
+
+// -- sync: M2 file management ----------------------------------------
+
+#[derive(Deserialize)]
+pub struct FileIdBody {
+    #[serde(rename = "fileId")]
+    file_id: Option<String>,
+}
+
+/// Look a file up by id from a JSON body, upstream-style:
+/// missing/invalid id → 400 `file-not-found`; unknown or deleted
+/// file → 400 `file-not-found`. Returns the file on success.
+fn file_from_body(
+    state: &App,
+    body: &FileIdBody,
+) -> Result<BudgetFile, (StatusCode, Json<ErrorBody>)> {
+    let Some(id) = body.file_id.as_deref().filter(|s| valid_uuid(s)) else {
+        return Err(err(StatusCode::BAD_REQUEST, "file-not-found"));
+    };
+    match state.db.lock().unwrap().get_file(id) {
+        Ok(Some(f)) if !f.deleted => Ok(f),
+        Ok(_) => Err(err(StatusCode::BAD_REQUEST, "file-not-found")),
+        Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")),
+    }
+}
+
+fn require_file_owner(
+    file: &BudgetFile,
+    user_id: &str,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    if file.owner == user_id || user_id == ADMIN_USER_ID {
+        Ok(())
+    } else {
+        Err(err(StatusCode::FORBIDDEN, "file-access-not-allowed"))
+    }
+}
+
+fn require_file_access(
+    file: &BudgetFile,
+    user_id: &str,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    // Single-user relay: access == ownership (no shared users).
+    require_file_owner(file, user_id)
+}
+
+fn ok_response() -> Json<serde_json::Value> {
+    Json(json!({ "status": "ok" }))
+}
+
+pub async fn get_user_file_info(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    let file_id = file_id_header(&headers).map_err(|r| {
+        let _ = r;
+        err(StatusCode::BAD_REQUEST, "file-not-found")
+    })?;
+    let file = match state.db.lock().unwrap().get_file(&file_id) {
+        Ok(Some(f)) if !f.deleted => f,
+        Ok(_) => return Err(err(StatusCode::BAD_REQUEST, "file-not-found")),
+        Err(_) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")),
+    };
+    require_file_access(&file, &user_id)?;
+    let encrypt_meta = file
+        .encrypt_meta
+        .as_deref()
+        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok());
+    Ok(Json(json!({
+        "status": "ok",
+        "data": {
+            "deleted": if file.deleted { 1 } else { 0 },
+            "fileId": file.id,
+            "groupId": file.group_id,
+            "name": file.name,
+            "encryptMeta": encrypt_meta,
+            "usersWithAccess": [{ "userId": file.owner, "owner": true }],
+        },
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateFilenameBody {
+    #[serde(rename = "fileId")]
+    file_id: Option<String>,
+    name: Option<String>,
+}
+
+pub async fn update_user_filename(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateFilenameBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    let file = file_from_body(&state, &FileIdBody { file_id: body.file_id })?;
+    require_file_access(&file, &user_id)?;
+    let Some(name) = body.name.filter(|n| !n.trim().is_empty()) else {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-name"));
+    };
+    state
+        .db
+        .lock()
+        .unwrap()
+        .rename_file(&file.id, &name)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(ok_response())
+}
+
+pub async fn delete_user_file(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<FileIdBody>,
+) -> Response {
+    // Returns `Response` (not the usual tuple) so the 422 case can
+    // carry upstream's exact body, including `details`.
+    let user_id = match require_session(&state, &headers) {
+        Ok(u) => u,
+        Err(e) => return e.into_response(),
+    };
+    if body.file_id.is_none() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "details": "fileId-required",
+                "reason": "unprocessable-entity",
+                "status": "error",
+            })),
+        )
+            .into_response();
+    }
+    let file = match file_from_body(&state, &body) {
+        Ok(f) => f,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = require_file_owner(&file, &user_id) {
+        return e.into_response();
+    }
+    if let Err(e) = state.db.lock().unwrap().mark_file_deleted(&file.id) {
+        let _ = e;
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
+    }
+    ok_response().into_response()
+}
+
+pub async fn reset_user_file(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<FileIdBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    let file = file_from_body(&state, &body)?;
+    require_file_owner(&file, &user_id)?;
+    let old_group = file.group_id.clone();
+    {
+        let db = state.db.lock().unwrap();
+        db.clear_file_group(&file.id)
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    }
+    if let Some(group) = old_group {
+        sync_store::reset_group(&state.config.user_files_dir, &group).map_err(|_| {
+            err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")
+        })?;
+    }
+    Ok(ok_response())
+}
+
+pub async fn user_get_key(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<FileIdBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    let file = file_from_body(&state, &body)?;
+    require_file_access(&file, &user_id)?;
+    Ok(Json(json!({
+        "status": "ok",
+        "data": {
+            "id": file.encrypt_key_id,
+            "salt": file.encrypt_salt,
+            "test": file.encrypt_test,
+        },
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateKeyBody {
+    #[serde(rename = "fileId")]
+    file_id: Option<String>,
+    #[serde(rename = "keyId")]
+    key_id: Option<String>,
+    #[serde(rename = "keySalt")]
+    key_salt: Option<String>,
+    #[serde(rename = "testContent")]
+    test_content: Option<String>,
+}
+
+pub async fn user_create_key(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<CreateKeyBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    let file = file_from_body(
+        &state,
+        &FileIdBody {
+            file_id: body.file_id,
+        },
+    )?;
+    require_file_owner(&file, &user_id)?;
+    let Some(key_id) = body.key_id.filter(|k| !k.is_empty()) else {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-key"));
+    };
+    state
+        .db
+        .lock()
+        .unwrap()
+        .set_file_key(&file.id, Some(&key_id), body.key_salt.as_deref(), body.test_content.as_deref())
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(ok_response())
+}

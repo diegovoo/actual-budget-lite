@@ -1,0 +1,5 @@
+# Rust target configuration for Pi Zero W (ARMv6, ARM1176JZF-S).
+# Do NOT use armv7 (Pi 2/3) or aarch64 here — an ARMv7 binary may
+# use instructions the ARM11 cannot execute.
+[target.arm-unknown-linux-gnueabihf]
+rustflags = ["-C", "target-cpu=arm1176jzf-s"]

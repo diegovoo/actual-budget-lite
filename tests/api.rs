@@ -1,0 +1,610 @@
+//! End-to-end HTTP tests for the relay (M1+M2), run on the host
+//! (no Pi, no network). Uses axum's in-process `oneshot` transport.
+
+use actual_relay::build_router;
+use actual_relay::config::Config;
+use actual_relay::state::AppState;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tower::ServiceExt;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn test_app() -> axum::Router {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!(
+        "actual-relay-api-test-{}-{n}-{nanos}",
+        std::process::id()
+    ));
+    let config = Config {
+        data_dir: base.clone(),
+        server_files_dir: base.join("server-files"),
+        user_files_dir: base.join("user-files"),
+        web_dir: PathBuf::from("web"),
+        host: "127.0.0.1".to_string(),
+        port: 5006,
+    };
+    let state = AppState::new(config).unwrap();
+    build_router(state)
+}
+
+async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let value: Value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::String(
+            String::from_utf8_lossy(&bytes).to_string(),
+        ))
+    };
+    (status, value)
+}
+
+fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap()
+}
+
+const PASSWORD: &str = "correct horse battery staple";
+
+/// Bootstrap the test app with `PASSWORD` and log in, returning the token.
+async fn bootstrap_and_login(app: &axum::Router) -> String {
+    let (status, body) = call(
+        app,
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        app,
+        json_req("POST", "/account/login", serde_json::json!({"password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["data"]["token"].as_str().unwrap().to_string()
+}
+
+fn authed_req(method: &str, uri: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-actual-token", token)
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn full_m0_flow() {
+    let app = test_app();
+
+    // Health, no auth needed.
+    let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
+    // GET with a JSON null body is unusual; health ignores the body.
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["milestone"], "M1+M2");
+
+    // Not bootstrapped yet: login fails with password-not-set.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": "hunter2-hunter2"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["reason"], "password-not-set");
+
+    // Bootstrap with a too-short password is rejected.
+    let (status, _) = call(
+        &app,
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": "short"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Bootstrap properly, then a second bootstrap is rejected.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": "correct horse battery staple"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    let (status, _) = call(
+        &app,
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": "another password here"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Wrong password -> 400; right password -> token.
+    let (status, _) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": "wrong password here"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": "correct horse battery staple"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = body["data"]["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    // Protected routes reject a missing token.
+    let (status, _) = call(&app, json_req("GET", "/sync/list-user-files", Value::Null)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Validate works with the token.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/account/validate")
+        .header("x-actual-token", &token)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["validated"], true);
+    assert_eq!(body["data"]["permission"], "ADMIN");
+
+    // Empty file list.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/list-user-files")
+        .header("x-actual-token", &token)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"], serde_json::json!([]));
+
+    // Upload a test budget blob, then list + download it.
+    let file_id = "11111111-2222-3333-4444-555555555555";
+    let blob = b"fake-test-budget-sqlite-bytes";
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Test%20Budget")
+        .header("x-actual-file-id", file_id)
+        .header("x-actual-format", "2")
+        .body(Body::from(blob.to_vec()))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    assert!(body["groupId"].as_str().unwrap().len() == 36);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/list-user-files")
+        .header("x-actual-token", &token)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"][0]["name"], "Test Budget");
+    assert_eq!(body["data"][0]["fileId"], file_id);
+    assert_eq!(body["data"][0]["deleted"], 0);
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/download-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-file-id", file_id)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..], blob);
+
+    // Download of an unknown file is a 400 (upstream behaviour).
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/download-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-file-id", "99999999-8888-7777-6666-555555555555")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Sync with an empty body cannot decode a SyncRequest, and an
+    // empty SyncRequest has no `since` — either way it is not a
+    // successful sync (see tests/sync.rs for the real sync flow).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/sync")
+        .header("x-actual-token", &token)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert!(
+        status == StatusCode::UNPROCESSABLE_ENTITY
+            || status == StatusCode::INTERNAL_SERVER_ERROR,
+        "empty sync body must not succeed, got {status}"
+    );
+
+    // Logout invalidates the token.
+    let (status, _) = call(
+        &app,
+        json_req("POST", "/account/logout", serde_json::json!({"token": token})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/account/validate")
+        .header("x-actual-token", &token)
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn needs_bootstrap_endpoint() {
+    let app = test_app();
+    let (status, body) = call(&app, json_req("GET", "/account/needs-bootstrap", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["bootstrapped"], false);
+    assert_eq!(body["data"]["multiuser"], false);
+
+    let token = bootstrap_and_login(&app).await;
+    assert!(!token.is_empty());
+    let (status, body) = call(&app, json_req("GET", "/account/needs-bootstrap", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["bootstrapped"], true);
+}
+
+#[tokio::test]
+async fn empty_password_rejected() {
+    let app = test_app();
+    // Empty password cannot bootstrap.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": ""})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "invalid-password");
+    // Empty password cannot log in either (password not set yet).
+    let (status, _) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": ""})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Once bootstrapped, an empty login password is still rejected.
+    let _token = bootstrap_and_login(&app).await;
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": ""})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "invalid-password");
+}
+
+#[tokio::test]
+async fn validate_requires_token() {
+    let app = test_app();
+    // No token -> 401 (code/ returns 401, unlike relay/'s validated:false).
+    let (status, _) = call(&app, json_req("GET", "/account/validate", Value::Null)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Bogus token -> 401.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/account/validate")
+        .header("x-actual-token", "not-a-real-token")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Real token -> 200, validated true.
+    let token = bootstrap_and_login(&app).await;
+    let (status, body) = call(&app, authed_req("GET", "/account/validate", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["validated"], true);
+}
+
+#[tokio::test]
+async fn protected_endpoints_need_token() {
+    let app = test_app();
+    let _token = bootstrap_and_login(&app).await;
+    for (method, uri) in [
+        ("GET", "/sync/list-user-files"),
+        ("GET", "/sync/download-user-file"),
+        ("POST", "/sync/upload-user-file"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::empty())
+            .unwrap();
+        let (status, _) = call(&app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+    }
+    // change-password parses its JSON body before the handler runs, so
+    // send a well-formed body (no token) to reach the auth check.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/change-password")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "password": "new password here",
+                "currentPassword": PASSWORD,
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "POST /account/change-password");
+}
+
+#[tokio::test]
+async fn path_traversal_file_id_rejected() {
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+    // "../account" is not a UUID, so both download and upload reject it.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/download-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-file-id", "../account")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Evil")
+        .header("x-actual-file-id", "../account")
+        .body(Body::from(b"junk".to_vec()))
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A well-formed but non-UUID id is also rejected.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/download-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-file-id", "not-a-uuid")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn upload_over_20mb_rejected() {
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+    let big = vec![0u8; 20 * 1024 * 1024 + 1]; // 20 MB + 1 byte
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Too%20Big")
+        .header("x-actual-file-id", "11111111-2222-3333-4444-555555555555")
+        .body(Body::from(big))
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn real_web_client_served() {
+    // The pinned v26.12.0 browser build lives in web/ (see README).
+    // GET / must serve its index.html, and every response must
+    // carry upstream's security headers (COOP/COEP for the
+    // SharedArrayBuffer worker, plus the production CSP).
+    let app = test_app();
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("cross-origin-opener-policy").unwrap(),
+        "same-origin"
+    );
+    assert_eq!(
+        res.headers().get("cross-origin-embedder-policy").unwrap(),
+        "require-corp"
+    );
+    assert!(
+        res.headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("script-src 'self' 'unsafe-eval' blob:"),
+        "CSP must match upstream's production policy"
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("<title>Actual</title>"),
+        "index.html must be the real Actual client"
+    );
+}
+
+#[tokio::test]
+async fn security_headers_on_api_responses() {
+    // Upstream app.ts sets COOP/COEP/CSP on every response,
+    // including API JSON — the relay matches that.
+    let app = test_app();
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("cross-origin-opener-policy").unwrap(),
+        "same-origin"
+    );
+    assert_eq!(
+        res.headers().get("cross-origin-embedder-policy").unwrap(),
+        "require-corp"
+    );
+    assert!(res.headers().get("content-security-policy").is_some());
+}
+
+#[tokio::test]
+async fn spa_fallback_serves_index_for_deep_links() {
+    // Upstream app.ts: any GET that is not a static file serves
+    // index.html so the React router handles it. A deep link such
+    // as /budget/<id> must not 404.
+    let app = test_app();
+    for uri in ["/login", "/budget/11111111-2222-3333-4444-555555555555", "/nope.js"] {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri} must serve index.html");
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("<title>Actual</title>"),
+            "GET {uri} should serve the index page"
+        );
+    }
+}
+
+#[tokio::test]
+async fn web_client_assets_served() {
+    // The client's entry bundle and its SQLite wasm must be
+    // reachable with the right content types (wasm needs
+    // application/wasm, per the build's _headers file).
+    let app = test_app();
+    let index = std::fs::read_to_string("web/index.html").unwrap();
+    let js = index
+        .split("src=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("index.html must reference its entry bundle");
+    for (uri, content_type) in [
+        (js, "text/javascript"),
+        ("/sql-wasm.wasm", "application/wasm"),
+        ("/favicon.ico", "image/x-icon"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri} must succeed");
+        let ct = res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            ct.contains(content_type),
+            "GET {uri} content-type {ct} should contain {content_type}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn change_password_flow() {
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+    // Wrong current password -> rejected.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/change-password")
+        .header("x-actual-token", &token)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "password": "new password here",
+                "currentPassword": "wrong current password",
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "invalid-current-password");
+    // Right current password -> changed.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/change-password")
+        .header("x-actual-token", &token)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "password": "new password here",
+                "currentPassword": PASSWORD,
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Old password no longer logs in; new one does.
+    let (status, _) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": "new password here"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body["data"]["token"].as_str().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn login_rate_limit_blocks_after_five_failures() {
+    let app = test_app();
+    let _token = bootstrap_and_login(&app).await;
+    // Five wrong logins are each rejected as invalid-password...
+    for _ in 0..5 {
+        let (status, body) = call(
+            &app,
+            json_req("POST", "/account/login", serde_json::json!({"password": "wrong password here"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["reason"], "invalid-password");
+    }
+    // ...the sixth is rate-limited.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": "wrong password here"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["reason"], "too-many-requests");
+}

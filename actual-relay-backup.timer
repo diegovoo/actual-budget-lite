@@ -1,0 +1,14 @@
+# actual-relay-backup.timer — daily backup at 03:00 local time.
+# Installed by install.sh to /etc/systemd/system/ and enabled there.
+# Persistent=true: if the Pi was off at 03:00, the backup runs on
+# the next boot instead of being skipped.
+[Unit]
+Description=Daily backup of Actual Budget relay data
+
+[Timer]
+OnCalendar=03:00
+Persistent=true
+Unit=actual-relay-backup.service
+
+[Install]
+WantedBy=timers.target
