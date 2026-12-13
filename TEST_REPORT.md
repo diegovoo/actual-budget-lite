@@ -1,6 +1,41 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13; M2.14 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.14 addendum (2026-12-13, v0.1.14) — banners on unimplemented surfaces
+
+the maintainer on v0.1.13: Bank Sync calm, no toast. Request: visible
+explanation instead of silent "Not configured" cards, expanded
+to every unimplemented surface. Inventory re-verified against
+26.12.0 classification: rendered surfaces are Bank Sync page
+and Security section (API keys + OpenID) on Settings ->
+General; multi-user correctly hidden (left hidden, asserted);
+Backups Electron-only hidden; theme catalog/news/update are
+external-internet; remaining dead entry points are
+button/modal-only and keep click notices.
+
+**Change:** notice script gains a banner system. Bank Sync
+banner on route `/settings/bank-sync`; Security banner on
+`/settings/general` only while the section (anchored on
+`#start-using`, fallback "Add key" button) is in the viewport.
+Fixed strips on `<body>` outside `#root`, `padding-top`
+reserved on `<body>` while shown, `pointer-events:none`,
+colours via `--color-noticeBackground/Text/Border` theme
+variables with literal fallbacks. 400 ms visibility poll:
+SPA navigation and scrolling in/out, exactly-once, fail-safe.
+
+**Tests:** cargo **56/56**, clippy 0 warnings. Host E2E
+**65 PASS** + restore drill OK. Install-rollback **45/45**.
+QEMU E2E all checks (ARM binary, max glibc GLIBC_2.30).
+Headless settings sweep **235 PASS, 0 FAIL** — every Settings
+page zero toasts/failed requests/pageerrors, each banner
+present exactly once on its surface and absent elsewhere,
+SPA into/out of Bank Sync without reload, Security banner
+scroll in/out, dark-scheme reload, fresh + upgrade scenarios.
+Screenshots (light Bank Sync, dark Bank Sync, Security)
+saved with the package in `your_files/actual-budget-pi/`.
+ARM binary 2,673,368 bytes, SHA-256 in dist/SHA256SUMS.
+`dist/VERSION` = 0.1.14.
 
 ## M2.13 addendum (2026-12-13, v0.1.13) — status dual-auth
 

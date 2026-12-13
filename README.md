@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.13 (M2.13 bank-sync status dual-auth)
+# actual-relay — M1+M2, v0.1.14 (M2.14 banners on unimplemented surfaces)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -27,7 +27,10 @@ toast remained in the maintainer's screenshot; v0.1.12 built and packaged
 install v0.1.12; v0.1.12 installed 2026-12-13, toast still
 seen; v0.1.13 built and packaged 2026-12-13 — status stubs
 accept header or body token, auth failures journal-logged —
-install v0.1.13).**
+install v0.1.13; v0.1.13 installed 2026-12-13 — Bank Sync
+page calm, no error toast; v0.1.14 built and packaged
+2026-12-13 — banners explaining Bank Sync and API keys/OpenID
+are not part of this relay — install v0.1.14).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so
@@ -466,6 +469,27 @@ notice-loaded calm state within 2 normal reloads. Install
 v0.1.12, reload normally twice, open Settings -> Bank Sync:
 five "Not configured" cards, no red toast, Set up / Link
 account show the dark relay notice.
+
+**M2.14 (2026-12-13, v0.1.14) — banners on unimplemented
+surfaces.** With the Bank Sync page calm on v0.1.13, the maintainer
+wanted the explanation visible rather than silent "Not
+configured" cards, on every unimplemented surface. The notice
+script now shows a banner on Settings -> Bank Sync ("Bank
+sync isn't part of this relay — it's a small sync-only
+server, so these providers can't be set up here.") and on the
+Security section of Settings -> General while it is in view
+("API keys and OpenID aren't part of this relay — it's a
+small sync-only server with password login only, so they
+can't be set up here."). Banners are fixed strips appended to
+`<body>` outside `#root` with matching `padding-top` reserved
+on `<body>`: they cover no content, block no clicks, and
+never mutate React-owned DOM. Colours come from the client's
+theme variables (`--color-notice*`), following light/dark/
+custom themes. Multi-user stays correctly hidden; button/
+modal-only entry points keep their click notices. Verified:
+headless settings sweep **235 PASS, 0 FAIL** (fresh + upgrade,
+SPA/scroll in/out, no duplicates), cargo 56/56, clippy 0,
+host/QEMU E2E, install-rollback 45/45.
 
 ## What M1+M2 does
 

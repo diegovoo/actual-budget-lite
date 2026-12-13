@@ -4,6 +4,44 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.14 — 2026-12-13 — banners on unimplemented surfaces (M2.14)
+
+- the maintainer installed v0.1.13: Bank Sync page finally calm, no
+  error toast. He asked for a visible explanation instead of
+  silent "Not configured" cards — then expanded it to every
+  unimplemented surface, not just Bank Sync.
+- The notice script now also shows banners: Settings -> Bank
+  Sync ("Bank sync isn't part of this relay — it's a small
+  sync-only server, so these providers can't be set up here.")
+  and the Security section on Settings -> General while it is
+  in view ("API keys and OpenID aren't part of this relay —
+  it's a small sync-only server with password login only, so
+  they can't be set up here."). General mostly works, so its
+  banner is contextual (section in viewport), not page-wide.
+- Placement: fixed strips appended to <body>, outside #root,
+  matching padding-top reserved on <body> while shown — cover
+  no content, block no clicks (pointer-events:none), never
+  mutate React-owned DOM. Colours from the client's own theme
+  variables (--color-notice*), so light/dark/custom themes
+  follow automatically (verified light + dark screenshots).
+  Route/visibility polled at 400 ms: SPA navigation and
+  scrolling in/out handled, no duplicates, fail-safe (any
+  error = no banner). Click notices unchanged.
+- Multi-user / user management: correctly hidden by the
+  client (multiuser:false, password login) — left hidden,
+  asserted in the sweep. Button/modal-only entry points keep
+  click notices. No other rendered unimplemented surface in
+  26.12.0 (Backups Electron-only hidden; theme catalog/news/
+  update check are external-internet, left alone).
+- Tests: cargo 56/56, clippy 0, host E2E 65 PASS + restore
+  drill, install-rollback 45/45, QEMU E2E all checks,
+  headless settings sweep 235 PASS 0 FAIL (banner present
+  exactly once on its surface, absent elsewhere, SPA in/out,
+  security scroll in/out, fresh + upgrade).
+- Install v0.1.14 over v0.1.13 as usual, reload normally
+  twice. Bank Sync and Security section now explain
+  themselves at the top of the screen.
+
 ## 0.1.13 — 2026-12-13 — bank-sync status dual-auth (M2.13)
 
 - the maintainer on v0.1.12 still saw the red toast. Hypothesis (via

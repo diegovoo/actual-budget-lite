@@ -567,12 +567,14 @@ pub async fn relay_info() -> Html<String> {
          relay)</li><li>Daily backups on the Pi</li></ul>\
          <h2>What it does NOT do</h2><ul><li>Bank sync — no \
          GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
-         The Bank Sync page in Settings still shows provider cards; \
-         clicking Set up, Link account or Set up bank sync shows a \
-         notice instead of opening the setup wizard. That is \
-         expected, not a bug in your credentials.</li><li>API keys — listing returns an empty \
-         list; creating a key is not supported.</li><li>OpenID — \
-         password login only.</li><li>Multi-user — one user, one \
+         The Bank Sync page in Settings still shows provider cards, \
+         with a banner explaining bank sync is not part of this \
+         relay; clicking Set up, Link account or Set up bank sync \
+         shows a notice instead of opening the setup wizard. That \
+         is expected, not a bug in your credentials.</li><li>API \
+         keys — listing returns an empty list; creating a key is \
+         not supported. The Security section in Settings shows a \
+         banner saying so.</li><li>OpenID — password login only.</li><li>Multi-user — one user, one \
          password.</li></ul>\
          <p>Budget data lives in /data on the Pi. \
          <a href=\"/\">Open Actual Budget</a></p></body></html>",
@@ -592,10 +594,29 @@ pub async fn relay_info() -> Html<String> {
 /// as they did before this script existed — fail-safe, no rebuild
 /// needed at upgrade time. It never mutates React-owned DOM; the
 /// toast is its own node appended to `<body>`, outside `#root`.
+///
+/// M2.14 (v0.1.14): the script also shows banners on every
+/// unimplemented surface that renders a page/section — Settings
+/// -> Bank Sync, and the Security section (API keys / OpenID)
+/// on Settings -> General while it is in view (the maintainer: a calm
+/// page with silent "Not configured" cards looks set-up-able;
+/// he wants the explanation visible everywhere). Multi-user is
+/// correctly hidden by the client and left hidden.
+/// Placement: a `position:fixed` strip appended to `<body>`,
+/// outside `#root`, with matching `padding-top` reserved on
+/// `<body>` while it is shown — so it covers no content, blocks
+/// no clicks (`pointer-events:none`), and never fights React
+/// reconciliation (inserting a foreign node inside the settings
+/// content would risk React removing it or erroring on
+/// re-render). Colours come from the client's own theme
+/// variables (`--color-noticeBackground` etc. on `:root`), so
+/// light/dark/custom themes are followed automatically, with
+/// literal fallbacks if a future client drops the variables.
 const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
-// M2.10, v0.1.10; M2.11, v0.1.11 status stubs + SW activation) — served by the
-// relay and injected into index.html at serve time. The official
-// web client files on disk are never modified.
+// M2.10, v0.1.10; M2.11, v0.1.11 status stubs + SW activation;
+// M2.14, v0.1.14 Bank Sync banner) — served by the relay and
+// injected into index.html at serve time. The official web
+// client files on disk are never modified.
 //
 // The relay deliberately has no bank sync, OpenID or API keys,
 // but the stock client still shows working-looking buttons for
@@ -654,6 +675,145 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
         // The notice is best-effort; never break the app for it.
       }
     }
+
+    // M2.14: banners on every unimplemented surface that
+    // renders a page/section. The status stubs (M2.11) made
+    // Bank Sync calm, but silent "Not configured" cards still
+    // look set-up-able, so explain up front; same for the
+    // Security section (API keys / OpenID) on Settings ->
+    // General. Multi-user is correctly hidden by the client
+    // (relay reports multiuser:false, password login) and is
+    // left hidden. Button/modal-only entry points keep the
+    // click notices below.
+    //
+    // Placement: fixed strips appended to <body>, outside
+    // #root, with matching padding-top reserved on <body>
+    // while shown: they cover no content, block no clicks
+    // (pointer-events:none), and never mutate React-owned
+    // DOM. Colours use the client's own theme variables
+    // (--color-notice* on :root) so light/dark/custom themes
+    // are followed automatically; literal fallbacks keep
+    // them readable if a future client drops the variables.
+    // Visibility is polled (cheap, immune to router
+    // internals) so SPA navigation and scrolling in/out are
+    // handled without a reload; any error simply means no
+    // banner.
+    var savedBodyPaddingTop = null;
+
+    function routeIs(path) {
+      var current = (window.location.pathname || '').replace(/\/+$/, '');
+      if (current === path) return true;
+      // Hash-router fallback, in case a future client switches.
+      return (window.location.hash || '').indexOf(path) !== -1;
+    }
+
+    // Security section (Authentication method / API keys) is
+    // part-way down Settings -> General, a page that mostly
+    // works — so its banner shows only while that section is
+    // actually in view, not for the whole page. Anchors: the
+    // OpenID button's stable id, else the "Add key" button.
+    function securitySectionInView() {
+      if (!routeIs('/settings/general') && !routeIs('/settings')) {
+        return false;
+      }
+      var anchor = document.getElementById('start-using');
+      if (!anchor) {
+        var buttons = document.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) {
+          if ((buttons[i].textContent || '').trim() === 'Add key') {
+            anchor = buttons[i];
+            break;
+          }
+        }
+      }
+      if (!anchor) return false;
+      var rect = anchor.getBoundingClientRect();
+      return rect.bottom > 0 && rect.top < window.innerHeight;
+    }
+
+    var BANNERS = [
+      {
+        id: 'actual-relay-bank-sync-banner',
+        text:
+          "Bank sync isn't part of this relay — it's a small " +
+          "sync-only server, so these providers can't be set " +
+          'up here.',
+        when: function () { return routeIs('/settings/bank-sync'); }
+      },
+      {
+        id: 'actual-relay-security-banner',
+        text:
+          "API keys and OpenID aren't part of this relay — " +
+          "it's a small sync-only server with password login " +
+          "only, so they can't be set up here.",
+        when: securitySectionInView
+      }
+    ];
+
+    function syncBanners() {
+      try {
+        if (!document.body) return;
+        var top = 0;
+        for (var i = 0; i < BANNERS.length; i++) {
+          var spec = BANNERS[i];
+          var banner = document.getElementById(spec.id);
+          if (!spec.when()) {
+            if (banner && banner.parentNode) {
+              banner.parentNode.removeChild(banner);
+            }
+            continue;
+          }
+          if (!banner) {
+            banner = document.createElement('div');
+            banner.id = spec.id;
+            banner.setAttribute('role', 'note');
+            banner.textContent = spec.text;
+            banner.style.cssText =
+              'position:fixed;left:0;right:0;' +
+              'z-index:2147483646;pointer-events:none;' +
+              'padding:10px 16px;text-align:center;' +
+              'background:var(--color-noticeBackground,#fff4d6);' +
+              'color:var(--color-noticeText,#5c4a00);' +
+              'border-bottom:1px solid ' +
+              'var(--color-noticeBorder,#e3c878);' +
+              'font:14px/1.45 -apple-system,BlinkMacSystemFont,' +
+              '"Segoe UI",Roboto,sans-serif;';
+            document.body.appendChild(banner);
+          }
+          banner.style.top = top + 'px';
+          top += banner.offsetHeight;
+        }
+        // Reserve exactly the visible banners' height so the
+        // app shifts down instead of being covered; restored
+        // when none are shown.
+        if (top > 0) {
+          if (savedBodyPaddingTop === null) {
+            savedBodyPaddingTop = document.body.style.paddingTop || '';
+          }
+          document.body.style.paddingTop = top + 'px';
+        } else if (savedBodyPaddingTop !== null) {
+          document.body.style.paddingTop = savedBodyPaddingTop;
+          savedBodyPaddingTop = null;
+        }
+      } catch (e) {
+        // Fail safe: no banners, app unaffected.
+        try {
+          for (var j = 0; j < BANNERS.length; j++) {
+            var el = document.getElementById(BANNERS[j].id);
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+          }
+          if (savedBodyPaddingTop !== null) {
+            document.body.style.paddingTop = savedBodyPaddingTop;
+            savedBodyPaddingTop = null;
+          }
+        } catch (ignored) {}
+      }
+    }
+
+    syncBanners();
+    setInterval(syncBanners, 400);
+    window.addEventListener('popstate', syncBanners);
+    window.addEventListener('hashchange', syncBanners);
 
     function buttonText(el) {
       return (el.textContent || '').replace(/\s+/g, ' ').trim();
