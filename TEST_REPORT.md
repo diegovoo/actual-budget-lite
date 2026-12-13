@@ -1,6 +1,79 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.4 addendum (2026-12-09, v0.1.4) — five-area audit fixes
+
+**Diagnosis:** the usage audit (`../files/relay-usage-audit.md`,
+all five areas the maintainer uses) found all five areas passing in
+v0.1.3, plus one medium and four low gaps. (1) MEDIUM — `GET
+/info` reported the relay version (`0.1.3`), so Actuali's
+`ServerVersion.isAtLeast` thought the server was ancient and
+silently suppressed payee-location (≥26.4.0) and account-group
+(≥26.9.0) writes — no error, those edits just never synced.
+Verified against the pinned upstream source: loot-core
+`main.ts:88` reads only `info.build.version`, and upstream
+`/info` (`app.ts`) returns exactly
+`{"build":{"name","description","version"}}`, so an extra
+top-level field is ignored by the clients. (2) LOW — deleting
+an already-gone budget returned 400 JSON, but Actuali maps to
+`fileNotFound` only on the exact plain-text body
+`file-not-found` (upstream `app-sync.ts` via
+`verifyFileExists` sends exactly that). (3) LOW — 401s omitted
+upstream's `details: "token-not-found"`
+(`validate-user.ts:23-24`), so a dead token was not treated as
+expired. (4) LOW — re-upload without `X-Actual-Group-Id` was
+accepted while a group existed; upstream
+(`validation.ts validateUploadedFile`) rejects it 400
+`file-has-reset`. Gap 5 (non-JSON bodies get plain-text axum
+rejections) was deliberately NOT fixed: real clients always
+send JSON, and fixing it would mean re-plumbing every `Json`
+extractor. Gap 6 (`/api-keys`) is out of scope — the maintainer does
+not use API keys.
+
+**Fix:** `GET /info` now returns `build.version: "26.12.0"`
+(via the `ACTUAL_CLIENT_VERSION` const, the pinned web-client
+version) plus a top-level `"relayVersion": "0.1.4"` field;
+`build.name` stays `"actual-relay"` and `/health` still
+reports the relay version — both versions stay visible, per
+the maintainer's preference. `delete_user_file` returns HTTP 400 with
+the plain-text body `file-not-found` for unknown, invalid or
+already-deleted fileIds; a missing fileId still 422s with JSON
+(`details: "fileId-required"`). The 401 error shape gained a
+`details` field; `validate_token` returns `details:
+"token-not-found"`. Upload now rejects a re-upload with no
+group header (or a mismatched one) 400 `file-has-reset` while
+the stored file has a group; after a reset, when the stored
+group is null, a header-less re-upload is accepted and mints a
+fresh group.
+
+**Tests:** `cargo test --release` **43/43 PASS** (17 unit + 18
+API + 8 sync; was 42/42 — new test is `audit_fixes_v0_1_4`:
+`/info` build.version `26.12.0` and relayVersion `0.1.4`,
+`/health` version `0.1.4`; 401s carry details
+`token-not-found`; re-upload without a group header is
+rejected 400 `file-has-reset` while a group exists, accepted
+with the right group, and accepted after a reset with a fresh
+group; delete of an unknown/invalid/already-deleted file
+returns plain-text 400 `file-not-found`, missing fileId still
+422 JSON). `cargo clippy --release --all-targets`: **0
+warnings**. Host E2E (`e2e/e2e.py`): **all checks passed**.
+Live check against the host binary on port 5007 (temp data
+dir, test budget only): `/info` and `/health` versions as
+above; 401 details; re-upload group behaviour; delete
+plain-text behaviour — all verified live. QEMU E2E was **not**
+re-run for M2.4 (ARM binary rebuilt the same way as
+M1+M2/M2.1/M2.2/M2.3; the new behaviour is covered by the API
+tests, host E2E and the live host check). Nothing was touched
+on the live Pi or in `/data`; no live budget was deleted or
+reset in testing (temp data dirs and test budgets only).
+the maintainer's final budget id
+`<budget-id>` was not used in any test.
+
+**Binary:** v0.1.4, **2,627,288 bytes**, stripped, SHA-256
+`417e400ecc24a4bbadccfa71e8ddb8b77d033ca92525367218e37df9c97f8aa6`,
+ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
+`dist/` reassembled (57 MB total, same layout as v0.1.3).
 
 ## M2.3 addendum (2026-12-09, v0.1.3) — body-token auth fix (E2EE enable, rename, delete)
 

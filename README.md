@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.3 (M2.3 body-token auth fix)
+# actual-relay — M1+M2, v0.1.4 (M2.4 audit fixes)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -10,7 +10,8 @@ stays in the clients.
 running on the maintainer's real Pi Zero W since 2026-12-08 (health check
 `ok`, milestone M1+M2, armv6; v0.1.1 installed 2026-12-09, v0.1.2
 installed 2026-12-09 and confirmed working in Actuali, v0.1.3
-built and packaged, not yet installed); no real budget has been
+built and packaged, not yet installed; v0.1.4 built and packaged
+2026-12-09, not yet installed); no real budget has been
 pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
@@ -120,6 +121,35 @@ sync/index.ts via sync.ts L117) and stay header-only;
 authentication is weakened anywhere: a body token is checked
 against the same sessions table as a header token.
 
+**M2.4 (2026-12-09, v0.1.4) — five-area audit fixes.** The audit
+(`../files/relay-usage-audit.md`, all five areas the maintainer uses) found
+all five areas passing in v0.1.3, plus one medium and three low
+gaps, all fixed here: (1) `GET /info` reported the relay version
+(`0.1.3`), so Actuali's `ServerVersion.isAtLeast` thought the
+server was ancient and silently suppressed payee-location
+(≥26.4.0) and account-group (≥26.9.0) writes — no error, those
+edits just never synced. `/info` now reports `build.version:
+26.12.0` (the Actual version it speaks). Both versions stay
+visible, per the maintainer's preference: `/health` still reports the
+relay version, and `/info` now also carries a top-level
+`relayVersion` field (clients only read `build.version`, so the
+extra field is ignored). (2) Deleting an already-gone budget now
+returns HTTP 400 with the plain-text body `file-not-found`
+(upstream's exact body; Actuali only maps that to `fileNotFound`),
+instead of a JSON error; a missing `fileId` still 422s with
+JSON. (3) 401s now carry upstream's `details:
+"token-not-found"`, so clients treat a dead token as expired and
+drop it instead of keeping it. (4) Re-uploading a budget with no
+`X-Actual-Group-Id` header is now rejected 400 `file-has-reset`
+while the stored file still has a group (upstream compares
+`null` against the stored group); after a reset, when the stored
+group is null, a header-less re-upload is accepted and a fresh
+group is minted. Not fixed (audit gap 5, cosmetic, optional):
+non-JSON / empty POST bodies still get axum's plain-text
+415/400 rejections instead of the JSON error shape — real
+clients always send JSON, and fixing it would mean re-plumbing
+every `Json` extractor.
+
 ## What M1+M2 does
 
 - `GET /health` — `{"status":"ok", "milestone":"M1+M2", ...}`.
@@ -131,7 +161,11 @@ against the same sessions table as a header token.
   `POST /account/change-password` (current password always required),
   plus (M2.1) `GET /account/get-user` (same object as validate),
   `GET /account/login-methods`, `GET`/`POST /account/server-prefs`,
-  plus (M2.2) `GET /info`, `GET /admin/owner-created/`.
+  plus (M2.2) `GET /info`, `GET /admin/owner-created/`. Since
+  M2.4, `GET /info` reports `build.version` `26.12.0` (the Actual
+  version spoken) with an extra top-level `relayVersion` field
+  carrying the relay version; `/health` still reports the relay
+  version.
   Trailing slashes on API paths are normalised before matching,
   and unmatched API paths return 404 JSON, never `index.html`.
   Passwords are stored only as Argon2id hashes in
@@ -311,11 +345,11 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 (`arm-unknown-linux-gnueabihf.2.31`). Full evidence:
 `TEST_REPORT.md` (and `../e2e/e2e.py` for the HTTP-level flow).
 
-- `cargo test --release`: **42 passed, 0 failed** — 17 unit tests
+- `cargo test --release`: **43 passed, 0 failed** — 17 unit tests
   (MurmurHash3 vectors, timestamp parse/hash, Merkle trie vs the
   JS oracle, serializeValue, sync-store dedup/atomic-reject/
   encrypted-verbatim, account-DB round-trips, password hash/
-  verify, rate limiter) + 17 API tests (M0 flow incl. sync
+  verify, rate limiter) + 18 API tests (M0 flow incl. sync
   validation, needs-bootstrap, empty password, protected
   endpoints, path traversal, 20 MB limit, real web client served
   with COOP/COEP/CSP, security headers on API responses, SPA
@@ -329,12 +363,22 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   with only the header token, 401s with no/bogus token, and
   actually changes state — create-key then get-key returns the
   new key, rename sticks, reset clears the group id, delete
-  marks the file deleted)
+  marks the file deleted, M2.4 audit fixes: `/info`
+  build.version 26.12.0 with top-level relayVersion, delete of an
+  unknown/already-deleted file returns plain-text 400
+  `file-not-found`, 401s carry details `token-not-found`,
+  re-upload without a group header is rejected 400
+  `file-has-reset` while a group exists and accepted after a reset)
   + 8 sync tests (Node-oracle protobuf round-trip incl. exact
   Merkle JSON string, two-client convergence, conflicting edits
   both stored in timestamp order, encrypted-envelope verbatim
   round-trip, validation errors, old-format rejection, reset
-  flow, full M2 file-management flow).
+  flow, full M2 file-management flow). M2.4 adds one more API
+  test (`audit_fixes_v0_1_4`, 18 API tests total): /info
+  26.12.0 + relayVersion 0.1.4, /health 0.1.4, 401 details
+  token-not-found, delete-already-gone plain-text file-not-found,
+  re-upload without group 400 file-has-reset and accepted again
+  after reset.
   `cargo clippy --release --all-targets`: **0 warnings**.
   M2.3 live check against the host binary on port 5007 (temp
   data dir, test budget only): bootstrap/login, upload, then
@@ -346,6 +390,17 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   ARM binary was rebuilt the same way as M1+M2/M2.1/M2.2; the
   new auth path is covered by the API tests, host E2E and the
   live host check).
+  M2.4 live check against the host binary on port 5007 (temp
+  data dir, test budget only): `/info` build.version `26.12.0`
+  with relayVersion `0.1.4`, `/health` version `0.1.4`; 401s
+  carry details `token-not-found`; re-upload without a group
+  header is rejected 400 `file-has-reset` while a group exists,
+  accepted with the right group, and accepted again after a
+  reset with a fresh group; delete of an unknown file and of an
+  already-deleted file returns plain-text 400 `file-not-found`.
+  QEMU E2E was **not** re-run for M2.4 either (same rebuild path;
+  the new behaviour is covered by the API tests, host E2E and
+  the live host check).
   M2.1 live check against the host binary: `GET /account/get-user`
   with a token returns 200 JSON identical to `/account/validate`;
   without a token 401 JSON `unauthorized`; `GET
@@ -375,10 +430,10 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 - Cross build: `cargo zigbuild --release --target
   arm-unknown-linux-gnueabihf.2.31` — **exit 0**.
   Binary: `target/arm-unknown-linux-gnueabihf/release/actual-relay`
-  (also in `dist/`), v0.1.3, **2,624,728 bytes**, stripped, SHA-256
-  `f6e0199cc0e2f9f4f2836484f891ff909d2a32601d866729c63061e5cd5746ea`
-  (v0.1.2 was 2,622,296 bytes, SHA-256
-  `971c8934e192fc14fccfc982a0d55a1b4728f484f227c5140d7b3e77d85f3ca9`).
+  (also in `dist/`), v0.1.4, **2,627,288 bytes**, stripped, SHA-256
+  `417e400ecc24a4bbadccfa71e8ddb8b77d033ca92525367218e37df9c97f8aa6`
+  (v0.1.3 was 2,624,728 bytes, SHA-256
+  `f6e0199cc0e2f9f4f2836484f891ff909d2a32601d866729c63061e5cd5746ea`).
   Verified with `file`/`readelf`: ELF 32-bit LSB, ARM EABI5,
   interpreter `/lib/ld-linux-armhf.so.3`. Highest glibc symbol
   referenced is **GLIBC_2.30**, below the 2.31 pin — so it should

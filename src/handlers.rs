@@ -37,10 +37,16 @@
 //!   the integer form is what Actuali's Swift decoder accepts.
 //! * `GET /info` — upstream `app.ts` L156-229 (verified 2026-12-09):
 //!   `{"build":{"name":<pkg>,"description":<pkg>,"version":<pkg>}}`,
-//!   read from the sync-server's package.json. The relay returns the
-//!   same shape with its own name/description/version
-//!   (`CARGO_PKG_*`). Actuali's `fetchServerVersion` reads
-//!   `build.version` and treats failure as nil (non-blocking).
+//!   read from the sync-server's package.json. M2.4 (v0.1.4): the
+//!   relay reports the Actual version it speaks (`26.12.0`, the
+//!   pinned web client) as `build.version`, NOT its own relay
+//!   version — Actuali parses `build.version` with
+//!   `ServerVersion.isAtLeast` and gates payee-location (≥26.4.0)
+//!   and account-group (≥26.9.0) writes on it, so reporting
+//!   `0.1.3` made it silently suppress those writes. The relay
+//!   version stays visible in `/health` (`CARGO_PKG_VERSION`).
+//!   Actuali's `fetchServerVersion` reads `build.version` and
+//!   treats failure as nil (non-blocking).
 //! * `GET /admin/owner-created/` — upstream `app-admin.js` L60-67
 //!   (verified 2026-12-09): `res.json(ownerCount > 0)` — a bare JSON
 //!   boolean, no `status`/`data` wrapper, no auth check. The relay
@@ -88,7 +94,11 @@
 //!   Re-uploads are validated like upstream
 //!   (`validateUploadedFile`): a different group id → 400
 //!   `'file-has-reset'`, a different key id → 400
-//!   `'file-has-new-key'`.
+//!   `'file-has-new-key'`. M2.4: a re-upload with NO group id at all
+//!   is also rejected 400 `'file-has-reset'` when the stored file
+//!   still has a group (upstream compares `null` against the stored
+//!   group id); only after a reset, when the stored group is null,
+//!   is a header-less re-upload accepted and a fresh group minted.
 //! * `POST /sync/sync` — raw protobuf `SyncRequest` (Content-Type
 //!   `application/actual-sync`, 20 MB limit for that type, 50 MB
 //!   for encrypted payloads), raw protobuf `SyncResponse` back,
@@ -108,6 +118,11 @@
 //! * `POST /sync/delete-user-file` — body `{"fileId": "…"}`;
 //!   missing fileId → HTTP 422 `fileId-required`; owner only;
 //!   marks the file deleted (upstream soft-deletes) → `{"status":"ok"}`.
+//!   M2.4: an unknown/invalid/already-deleted fileId returns HTTP
+//!   400 with the plain-text body `file-not-found` (not JSON) —
+//!   Actuali maps to `fileNotFound` only on that exact plain-text
+//!   body (ActualServerClient.swift), upstream sends exactly that
+//!   (app-sync.ts via `verifyFileExists`).
 //! * `POST /sync/reset-user-file` — body `{"fileId": "…"}`;
 //!   owner only; clears the group id and deletes the group sync
 //!   DB → `{"status":"ok"}`.
@@ -141,28 +156,74 @@ use uuid::Uuid;
 
 const ADMIN_USER_ID: &str = "admin";
 
+/// The Actual web-client version pinned in `web/` — the version
+/// the relay speaks. M2.4: reported by `GET /info` (see `info()`).
+/// Keep in sync with the pinned client in `web/` and README.
+const ACTUAL_CLIENT_VERSION: &str = "26.12.0";
+
 type App = Arc<AppState>;
 
 #[derive(Serialize)]
 pub struct ErrorBody {
     pub status: &'static str,
     pub reason: &'static str,
+    /// M2.4: upstream `validate-user.ts` sends
+    /// `details: "token-not-found"` on 401s; the official client's
+    /// `post()` maps `unauthorized` + that details value to
+    /// `token-expired`, and cloud-storage then deletes the stored
+    /// token so the client re-logs-in instead of keeping a dead
+    /// token. Omitted (not serialized) for every other error, so
+    /// all other error bodies are byte-identical to before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<&'static str>,
 }
 
 fn err(status: StatusCode, reason: &'static str) -> (StatusCode, Json<ErrorBody>) {
-    (status, Json(ErrorBody { status: "error", reason }))
+    (
+        status,
+        Json(ErrorBody {
+            status: "error",
+            reason,
+            details: None,
+        }),
+    )
+}
+
+fn err_with_details(
+    status: StatusCode,
+    reason: &'static str,
+    details: &'static str,
+) -> (StatusCode, Json<ErrorBody>) {
+    (
+        status,
+        Json(ErrorBody {
+            status: "error",
+            reason,
+            details: Some(details),
+        }),
+    )
 }
 
 /// Validate one session token against the sessions table.
 /// Returns the user id. A token is never trusted unvalidated.
+/// M2.4: a missing/unknown token 401s with upstream's
+/// `details: "token-not-found"` so clients treat it as expired.
 fn validate_token(state: &App, token: &str) -> Result<String, (StatusCode, Json<ErrorBody>)> {
     if token.is_empty() {
-        return Err(err(StatusCode::UNAUTHORIZED, "unauthorized"));
+        return Err(err_with_details(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "token-not-found",
+        ));
     }
     let db = state.db.lock().unwrap();
     match db.validate_token(token) {
         Ok(Some(user_id)) => Ok(user_id),
-        Ok(None) => Err(err(StatusCode::UNAUTHORIZED, "unauthorized")),
+        Ok(None) => Err(err_with_details(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "token-not-found",
+        )),
         Err(e) => {
             tracing::error!("validate_token failed: {e}");
             Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))
@@ -255,14 +316,25 @@ pub async fn health() -> Json<serde_json::Value> {
 // -- info / admin ------------------------------------------------------
 
 /// Upstream `app.ts` L156-229: `{"build":{"name","description","version"}}`
-/// from the sync-server package.json. Same shape here, from Cargo.
+/// from the sync-server package.json. M2.4: `version` is the Actual
+/// version the relay speaks (`ACTUAL_CLIENT_VERSION`, 26.12.0),
+/// NOT the relay's own version. Actuali gates payee-location
+/// (≥26.4.0) and account-group (≥26.9.0) writes on
+/// `ServerVersion.isAtLeast(build.version)`; reporting the relay
+/// version (`0.1.x`) made it silently suppress those writes with
+/// no error. The relay version is still visible — in `/health`,
+/// and here as the extra top-level `relayVersion` field (the maintainer's
+/// preference, 2026-12-09: both versions visible, so it is clear
+/// this is a different server, not the full Actual thing; clients
+/// only read `build.version`, so the extra field is ignored).
 pub async fn info() -> Json<serde_json::Value> {
     Json(json!({
         "build": {
             "name": env!("CARGO_PKG_NAME"),
             "description": env!("CARGO_PKG_DESCRIPTION"),
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": ACTUAL_CLIENT_VERSION,
         },
+        "relayVersion": env!("CARGO_PKG_VERSION"),
     }))
 }
 
@@ -644,17 +716,18 @@ pub async fn upload_user_file(
         }
         // Upstream `validateUploadedFile`: a re-upload for a
         // different group, or encrypted with a different key, is
-        // rejected. (One deliberate leniency: upstream also
-        // rejects a re-upload that sends *no* group id at all,
-        // because it compares `null` against the stored group id;
-        // this relay only checks when the header is present, so
-        // header-less re-uploads keep the existing group. The real
-        // client always sends the header, so this never matters
-        // for it.)
-        if let Some(g) = &group_id_header {
-            if Some(g.as_str()) != existing.group_id.as_deref() {
-                return Err(err(StatusCode::BAD_REQUEST, "file-has-reset"));
-            }
+        // rejected. M2.4: a re-upload that sends *no* group id at
+        // all is also rejected when the stored file still has a
+        // group — upstream compares `null` against the stored
+        // group id, so a missing header is a mismatch, not a
+        // keep-the-old-group. The only exception is after a
+        // reset, when the stored group is null: then a
+        // header-less re-upload is accepted and a fresh group id
+        // is minted below (same as a new file).
+        if existing.group_id.is_some()
+            && group_id_header.as_deref() != existing.group_id.as_deref()
+        {
+            return Err(err(StatusCode::BAD_REQUEST, "file-has-reset"));
         }
         if encrypt_key_id != existing.encrypt_key_id {
             return Err(err(StatusCode::BAD_REQUEST, "file-has-new-key"));
@@ -1046,9 +1119,22 @@ pub async fn delete_user_file(
         )
             .into_response();
     }
-    let file = match file_from_body(&state, &body) {
-        Ok(f) => f,
-        Err(e) => return e.into_response(),
+    // M2.4: an unknown, invalid or already-deleted fileId returns
+    // HTTP 400 with the plain-text body `file-not-found` (not
+    // JSON) — Actuali maps to `fileNotFound` only on that exact
+    // plain-text body, and upstream sends exactly that
+    // (app-sync.ts via `verifyFileExists`). A missing fileId
+    // (above) keeps the 422 JSON. `file_from_body` cannot be used
+    // here because it returns the JSON error shape.
+    let Some(id) = body.file_id.as_deref().filter(|s| valid_uuid(s)) else {
+        return plain_text(StatusCode::BAD_REQUEST, "file-not-found");
+    };
+    let file = match state.db.lock().unwrap().get_file(id) {
+        Ok(Some(f)) if !f.deleted => f,
+        Ok(_) => return plain_text(StatusCode::BAD_REQUEST, "file-not-found"),
+        Err(_) => {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
+        }
     };
     if let Err(e) = require_file_owner(&file, &user_id) {
         return e.into_response();

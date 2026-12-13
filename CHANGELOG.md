@@ -4,6 +4,33 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.4 — 2026-12-09 — five-area usage-audit fixes
+
+- `GET /info` reported the relay version (`0.1.3`), so Actuali
+  thought the server was ancient and silently suppressed
+  payee-location (≥26.4.0) and account-group (≥26.9.0) writes.
+  `/info` now reports `build.version: "26.12.0"` (the Actual
+  version spoken) plus a top-level `"relayVersion": "0.1.4"`;
+  `/health` still reports the relay version and `build.name`
+  stays `"actual-relay"` — both versions stay visible, per
+  the maintainer's preference. Clients only read `build.version`
+  (loot-core `main.ts:88`), so the extra field is ignored.
+- Delete of an unknown/invalid/already-deleted budget now
+  returns HTTP 400 with the plain-text body `file-not-found`
+  (upstream's exact body); a missing fileId still 422s JSON.
+- 401s now carry `details: "token-not-found"` (upstream
+  `validate-user.ts`), so dead tokens are treated as expired.
+- Re-upload without `X-Actual-Group-Id` is now rejected 400
+  `file-has-reset` while the stored file has a group; after a
+  reset (group null) a header-less re-upload is accepted and
+  mints a fresh group.
+- Not fixed (audit gap 5, cosmetic): non-JSON POST bodies still
+  get plain-text axum rejections; real clients always send JSON.
+- Tests: 43/43 pass (17 unit + 18 API + 8 sync), clippy 0
+  warnings, host E2E all checks passed, live 5007 check passed.
+- ARM binary 2,627,288 bytes, SHA-256
+  `417e400ecc24a4bbadccfa71e8ddb8b77d033ca92525367218e37df9c97f8aa6`.
+
 ## 0.1.3 — 2026-12-09 — body-token auth fix (E2EE enable, rename, delete)
 
 - The official Actual 26.12.0 client sends its session token in the

@@ -56,6 +56,23 @@ async fn call(app: &TestService, req: Request<Body>) -> (StatusCode, Value) {
     (status, value)
 }
 
+/// Like `call`, but returns the raw body text and content-type,
+/// for endpoints that must return plain text (M2.4 delete).
+async fn call_raw(app: &TestService, req: Request<Body>) -> (StatusCode, String, String) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let content_type = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).to_string(), content_type)
+}
+
 fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
     Request::builder()
         .method(method)
@@ -745,11 +762,22 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     );
 
     // GET /info: upstream shape {"build":{"name","description","version"}}.
+    // M2.4 (v0.1.4): build.version is the Actual version the relay
+    // speaks (26.12.0), NOT the relay version — Actuali gates
+    // payee-location / account-group writes on it. The relay
+    // version is visible as the extra top-level `relayVersion`
+    // field and in /health.
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["build"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["build"]["version"], "0.1.3");
+    assert_eq!(body["build"]["version"], "26.12.0");
+    assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["relayVersion"], "0.1.4");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
+    // /health still reports the relay version.
+    let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["version"], "0.1.4");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1297,4 +1325,176 @@ async fn body_token_auth_m2_3() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn audit_fixes_v0_1_4() {
+    // M2.4 (v0.1.4): the four audit gaps from
+    // files/relay-usage-audit.md, fixed together.
+    //
+    // 1. MEDIUM — /info build.version is 26.12.0 (the Actual
+    //    version spoken), with the relay version still visible as
+    //    relayVersion and in /health.
+    // 2. LOW — deleting an already-gone / unknown / invalid budget
+    //    returns HTTP 400 with the plain-text body `file-not-found`
+    //    (Actuali only maps that exact body to fileNotFound);
+    //    a missing fileId still 422s with JSON.
+    // 3. LOW — 401s carry upstream's `details: "token-not-found"`.
+    // 4. LOW — re-uploading a budget without its group id is
+    //    rejected 400 `file-has-reset` while the stored file still
+    //    has a group; after a reset (group null) a header-less
+    //    re-upload is accepted and a fresh group is minted.
+    // Gap 5 (non-JSON bodies get plain-text axum rejections) is
+    // deliberately NOT fixed here: real clients always send JSON,
+    // and fixing it would mean re-plumbing every Json extractor.
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+
+    // --- 1. /info versions ---
+    let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["build"]["version"], "26.12.0");
+    assert_eq!(body["relayVersion"], "0.1.4");
+    let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], "0.1.4");
+
+    // --- 3. 401 details ---
+    // Bogus header token on /account/validate.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/account/validate")
+        .header("x-actual-token", "not-a-real-token")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["reason"], "unauthorized");
+    assert_eq!(body["details"], "token-not-found");
+    // No token at all on a body-token endpoint.
+    let (status, body) = call(
+        &app,
+        json_req(
+            "POST",
+            "/sync/user-get-key",
+            serde_json::json!({"fileId": "aaaaaaaa-1111-2222-3333-444444444444"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["reason"], "unauthorized");
+    assert_eq!(body["details"], "token-not-found");
+
+    // Helper: upload `file_id` with an optional group header.
+    async fn upload(
+        app: &TestService,
+        token: &str,
+        file_id: &str,
+        group: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/sync/upload-user-file")
+            .header("x-actual-token", token)
+            .header("x-actual-name", "Audit%20Budget")
+            .header("x-actual-file-id", file_id)
+            .header("x-actual-format", "2");
+        if let Some(g) = group {
+            req = req.header("x-actual-group-id", g);
+        }
+        let req = req.body(Body::from(b"fake-test-budget-sqlite-bytes".to_vec())).unwrap();
+        call(app, req).await
+    }
+
+    // --- 4. re-upload group validation ---
+    let file_c = "cccccccc-1111-2222-3333-444444444444";
+    let (status, body) = upload(&app, &token, file_c, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let group = body["groupId"].as_str().unwrap().to_string();
+    assert_eq!(group.len(), 36);
+    // Re-upload with no group header -> 400 file-has-reset.
+    let (status, body) = upload(&app, &token, file_c, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "file-has-reset");
+    // Re-upload with a wrong group -> 400 file-has-reset.
+    let (status, body) = upload(
+        &app,
+        &token,
+        file_c,
+        Some("dddddddd-1111-2222-3333-444444444444"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "file-has-reset");
+    // Re-upload with the right group -> 200, group unchanged.
+    let (status, body) = upload(&app, &token, file_c, Some(&group)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["groupId"], group);
+    // Reset clears the group; a header-less re-upload is then
+    // accepted again and mints a fresh group.
+    let (status, body) = call(
+        &app,
+        json_req(
+            "POST",
+            "/sync/reset-user-file",
+            serde_json::json!({"token": token, "fileId": file_c}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = upload(&app, &token, file_c, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let new_group = body["groupId"].as_str().unwrap().to_string();
+    assert_eq!(new_group.len(), 36);
+    assert_ne!(new_group, group);
+
+    // --- 2. delete of an already-gone budget: plain text ---
+    let file_d = "dddddddd-2222-3333-4444-555555555555";
+    let (status, _) = upload(&app, &token, file_d, None).await;
+    assert_eq!(status, StatusCode::OK);
+    // First delete (body token) works.
+    let (status, body) = call(
+        &app,
+        json_req(
+            "POST",
+            "/sync/delete-user-file",
+            serde_json::json!({"token": token, "fileId": file_d}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Second delete: 400, plain-text `file-not-found`.
+    for file_id in [
+        file_d,
+        "99999999-8888-7777-6666-555555555555", // unknown
+        "not-a-uuid",                          // invalid
+    ] {
+        let (status, text, content_type) = call_raw(
+            &app,
+            json_req(
+                "POST",
+                "/sync/delete-user-file",
+                serde_json::json!({"token": token, "fileId": file_id}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "delete {file_id}: {text}");
+        assert_eq!(text, "file-not-found", "delete {file_id}");
+        assert!(
+            content_type.contains("text/plain"),
+            "delete {file_id} must be plain text, got {content_type}"
+        );
+    }
+    // Missing fileId still 422s with JSON, not plain text.
+    let (status, body) = call(
+        &app,
+        json_req(
+            "POST",
+            "/sync/delete-user-file",
+            serde_json::json!({"token": token}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["details"], "fileId-required");
 }
