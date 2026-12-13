@@ -2,7 +2,7 @@
 name = "actual-relay"
 version = "0.1.15"
 edition = "2021"
-description = "Tiny Rust sync relay for Actual Budget on Raspberry Pi Zero W (M1+M2: protobuf sync + file management, no bank sync)"
+description = "Tiny sync-only relay server for Actual Budget (Rust, single user, no bank sync)"
 license = "MIT"
 
 [lib]

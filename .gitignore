@@ -1,1 +1,7 @@
 /target/
+/dist/
+/dist.new/
+/dist.old/
+/web/
+/data/
+*.tar.gz
