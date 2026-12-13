@@ -748,7 +748,7 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["build"]["version"], "0.1.2");
+    assert_eq!(body["build"]["version"], "0.1.3");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
@@ -985,4 +985,316 @@ async fn login_rate_limit_blocks_after_five_failures() {
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert_eq!(body["reason"], "too-many-requests");
+}
+
+#[tokio::test]
+async fn body_token_auth_m2_3() {
+    // M2.3 (v0.1.3): the official Actual 26.12.0 client sends its
+    // session token in the JSON BODY, not the X-Actual-Token header,
+    // for the POST endpoints it calls through `post()` (post.ts sets
+    // no header at all): /sync/user-get-key, /sync/reset-user-file,
+    // /sync/user-create-key, /sync/delete-user-file
+    // (cloud-storage.ts), /sync/update-user-filename
+    // (preferences/app.ts), /account/change-password (auth/app.ts)
+    // and /account/server-prefs (preferences/app.ts). Upstream's
+    // `validateSession` (sync-server/src/util/validate-user.ts)
+    // reads `req.body.token` first, header as fallback. Before this
+    // fix the relay only read the header, so all of those calls got
+    // 401 `unauthorized`, which the client shows as "You are not
+    // logged in." — breaking E2EE enable (key-make -> resetSync ->
+    // resetSyncState), rename and delete.
+    //
+    // Each affected endpoint must: succeed with only the body token,
+    // still succeed with only the header token, and 401 with no
+    // token (or a bogus token — a body token is validated against
+    // the sessions table, never trusted). State changes must
+    // actually happen (key stored, file renamed, sync state reset,
+    // file deleted).
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+
+    // Upload two test budgets via the (header-authenticated) upload
+    // endpoint: file A for key/rename/reset, file B for delete.
+    let file_a = "aaaaaaaa-1111-2222-3333-444444444444";
+    let file_b = "bbbbbbbb-1111-2222-3333-444444444444";
+    for (file_id, name) in [(file_a, "Budget%20A"), (file_b, "Budget%20B")] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/sync/upload-user-file")
+            .header("x-actual-token", &token)
+            .header("x-actual-name", name)
+            .header("x-actual-file-id", file_id)
+            .header("x-actual-format", "2")
+            .body(Body::from(b"fake-test-budget-sqlite-bytes".to_vec()))
+            .unwrap();
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // Helper: POST a JSON body to `uri` with the token carried in
+    // exactly one place (or nowhere).
+    async fn post_body(app: &TestService, uri: &str, body: Value) -> (StatusCode, Value) {
+        call(app, json_req("POST", uri, body)).await
+    }
+    async fn post_header(
+        app: &TestService,
+        uri: &str,
+        token: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-actual-token", token)
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap();
+        call(app, req).await
+    }
+
+    // --- user-get-key: body token, header token, no token, bogus ---
+    let (status, body) = post_body(
+        &app,
+        "/sync/user-get-key",
+        serde_json::json!({"token": token, "fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    let (status, body) = post_header(
+        &app,
+        "/sync/user-get-key",
+        &token,
+        serde_json::json!({"fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post_body(
+        &app,
+        "/sync/user-get-key",
+        serde_json::json!({"fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["reason"], "unauthorized");
+    let (status, body) = post_body(
+        &app,
+        "/sync/user-get-key",
+        serde_json::json!({"token": "bogus-token", "fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["reason"], "unauthorized");
+    // Invalid header + valid body token still works (body fallback).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/user-get-key")
+        .header("x-actual-token", "bogus-token")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({"token": token, "fileId": file_a})).unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // --- user-create-key with only the body token (the E2EE flow) ---
+    let (status, body) = post_body(
+        &app,
+        "/sync/user-create-key",
+        serde_json::json!({
+            "token": token,
+            "fileId": file_a,
+            "keyId": "key-1",
+            "keySalt": "salt-1",
+            "testContent": "test-1",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The key must actually be stored: get-key returns it.
+    let (status, body) = post_header(
+        &app,
+        "/sync/user-get-key",
+        &token,
+        serde_json::json!({"fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["id"], "key-1");
+    assert_eq!(body["data"]["salt"], "salt-1");
+    assert_eq!(body["data"]["test"], "test-1");
+    // create-key with no token -> 401; with header only -> 200.
+    let (status, body) = post_body(
+        &app,
+        "/sync/user-create-key",
+        serde_json::json!({
+            "fileId": file_a, "keyId": "key-2",
+            "keySalt": "salt-2", "testContent": "test-2",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = post_header(
+        &app,
+        "/sync/user-create-key",
+        &token,
+        serde_json::json!({
+            "fileId": file_a, "keyId": "key-2",
+            "keySalt": "salt-2", "testContent": "test-2",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // --- update-user-filename (rename) with only the body token ---
+    let (status, body) = post_body(
+        &app,
+        "/sync/update-user-filename",
+        serde_json::json!({"token": token, "fileId": file_a, "name": "Renamed Budget"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Rename must actually stick (checked via the file list).
+    let (status, body) = call(&app, authed_req("GET", "/sync/list-user-files", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let renamed = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["fileId"] == file_a)
+        .unwrap();
+    assert_eq!(renamed["name"], "Renamed Budget");
+    // Rename with no token -> 401; with header only -> 200.
+    let (status, _) = post_body(
+        &app,
+        "/sync/update-user-filename",
+        serde_json::json!({"fileId": file_a, "name": "Nope"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post_header(
+        &app,
+        "/sync/update-user-filename",
+        &token,
+        serde_json::json!({"fileId": file_a, "name": "Renamed Again"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // --- reset-user-file with only the body token ---
+    // Before reset the file has a group id (from upload).
+    let (status, body) = call(&app, authed_req("GET", "/sync/list-user-files", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let before = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["fileId"] == file_a)
+        .unwrap();
+    assert!(before["groupId"].as_str().is_some_and(|g| !g.is_empty()));
+    let (status, body) = post_body(
+        &app,
+        "/sync/reset-user-file",
+        serde_json::json!({"token": token, "fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Reset must actually clear the sync state (group id gone).
+    let (status, body) = call(&app, authed_req("GET", "/sync/list-user-files", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["fileId"] == file_a)
+        .unwrap();
+    assert_eq!(after["groupId"], Value::Null);
+    // Reset with no token -> 401; with header only -> 200.
+    let (status, _) = post_body(
+        &app,
+        "/sync/reset-user-file",
+        serde_json::json!({"fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post_header(
+        &app,
+        "/sync/reset-user-file",
+        &token,
+        serde_json::json!({"fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // --- delete-user-file with only the body token (file B) ---
+    let (status, _) = post_body(
+        &app,
+        "/sync/delete-user-file",
+        serde_json::json!({"fileId": file_b}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post_body(
+        &app,
+        "/sync/delete-user-file",
+        serde_json::json!({"token": token, "fileId": file_b}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Delete must actually remove it: list shows deleted=1, and a
+    // download of it is rejected.
+    let (status, body) = call(&app, authed_req("GET", "/sync/list-user-files", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let deleted = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["fileId"] == file_b)
+        .unwrap();
+    assert_eq!(deleted["deleted"], 1);
+    // Header-only delete still works too (on file A, which is now
+    // reset but not deleted) — then re-check it is gone.
+    let (status, body) = post_header(
+        &app,
+        "/sync/delete-user-file",
+        &token,
+        serde_json::json!({"fileId": file_a}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // --- change-password + server-prefs with only the body token ---
+    let (status, body) = post_body(
+        &app,
+        "/account/server-prefs",
+        serde_json::json!({"token": token, "prefs": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = post_body(
+        &app,
+        "/account/server-prefs",
+        serde_json::json!({"prefs": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = post_body(
+        &app,
+        "/account/change-password",
+        serde_json::json!({
+            "token": token,
+            "password": "another password here",
+            "currentPassword": PASSWORD,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The new password logs in.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": "another password here"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

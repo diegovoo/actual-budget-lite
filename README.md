@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.2 (M2.2 Actuali login fix)
+# actual-relay — M1+M2, v0.1.3 (M2.3 body-token auth fix)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -9,6 +9,7 @@ stays in the clients.
 **Status: M1+M2 — sync + hardening done and tested. Installed and
 running on the maintainer's real Pi Zero W since 2026-12-08 (health check
 `ok`, milestone M1+M2, armv6; v0.1.1 installed 2026-12-09, v0.1.2
+installed 2026-12-09 and confirmed working in Actuali, v0.1.3
 built and packaged, not yet installed); no real budget has been
 pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
 
@@ -69,6 +70,55 @@ the archive holds relative `server-files/...` entries, so it is
 now `-C /data` (verified by listing a real backup archive);
 (6) the packaged systemd unit now binds `--host 127.0.0.1`
 instead of `0.0.0.0` — see "Deployment" below.
+
+**M2.3 (2026-12-09, v0.1.3) — body-token auth fix (E2EE enable,
+rename, delete).** Enabling end-to-end encryption in Actual
+26.12.0 failed with "You are not logged in." Root cause,
+verified against the pinned upstream source
+(`../upstream-build/actual-26.12.0`): the official client sends
+its session token in the JSON **body**, not the `X-Actual-Token`
+header, for every call it makes through its `post()` helper
+(`packages/loot-core/src/server/post.ts` sets no token header):
+`POST /sync/user-get-key {token, fileId}` (`checkKey`,
+cloud-storage.ts L80-90, also encryption/app.ts L81),
+`POST /sync/reset-user-file {token, fileId}` and
+`POST /sync/user-create-key {token, fileId, keyId, keySalt,
+testContent}` (`resetSyncState`, cloud-storage.ts L105-140),
+`POST /sync/delete-user-file {token, fileId}` (`removeFile`,
+cloud-storage.ts L414-420),
+`POST /sync/update-user-filename {token, fileId, name}`
+(preferences/app.ts L235), `POST /account/change-password
+{token, password, currentPassword}` (auth/app.ts L232) and
+`POST /account/server-prefs {token, prefs}`
+(preferences/app.ts L261). Upstream's own session check
+(`packages/sync-server/src/util/validate-user.ts`,
+`validateSession`) reads `let { token } = req.body || {}; if
+(!token) token = req.headers['x-actual-token']` — body first,
+header as fallback — and upstream's `/logout` reads
+`req.body?.token` directly (app-account.js L137). The relay
+only read the header, so all of those calls got 401
+`{"status":"error","reason":"unauthorized"}`, which the client
+maps to "You are not logged in." and which broke the E2EE
+key-make -> resetSync -> `resetSyncState` flow, rename and
+delete. Fix: new helper `require_session_with_body_token(state,
+headers, body_token)` in `src/handlers.rs` — prefers a *valid*
+header token when present, otherwise validates the JSON body
+token against the sessions table (never trusted unvalidated);
+either way an invalid/missing token returns the same 401 JSON.
+Used by `delete_user_file`, `reset_user_file`, `user_get_key`,
+`user_create_key`, `update_user_filename`, `change_password`
+and `server_prefs` (POST). The `token` field was added to
+`FileIdBody`, `UpdateFilenameBody`, `CreateKeyBody` and
+`ChangePasswordBody`. Audit of the remaining handlers: `GET
+/account/validate`, `GET /account/get-user`,
+`GET /sync/list-user-files`, `GET /sync/download-user-file`,
+`GET /sync/get-user-file-info` and `POST /sync/sync` are
+header-authenticated upstream too (list/download/upload use
+`X-ACTUAL-TOKEN` in cloud-storage.ts; `/sync` in
+sync/index.ts via sync.ts L117) and stay header-only;
+`POST /account/logout` already read the body token. No
+authentication is weakened anywhere: a body token is checked
+against the same sessions table as a header token.
 
 ## What M1+M2 does
 
@@ -261,11 +311,11 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 (`arm-unknown-linux-gnueabihf.2.31`). Full evidence:
 `TEST_REPORT.md` (and `../e2e/e2e.py` for the HTTP-level flow).
 
-- `cargo test --release`: **41 passed, 0 failed** — 17 unit tests
+- `cargo test --release`: **42 passed, 0 failed** — 17 unit tests
   (MurmurHash3 vectors, timestamp parse/hash, Merkle trie vs the
   JS oracle, serializeValue, sync-store dedup/atomic-reject/
   encrypted-verbatim, account-DB round-trips, password hash/
-  verify, rate limiter) + 14 API tests (M0 flow incl. sync
+  verify, rate limiter) + 17 API tests (M0 flow incl. sync
   validation, needs-bootstrap, empty password, protected
   endpoints, path traversal, 20 MB limit, real web client served
   with COOP/COEP/CSP, security headers on API responses, SPA
@@ -274,13 +324,28 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   login-methods / server-prefs incl. 401-JSON-never-HTML,
   M2.2 active=1 integer / `/info` / `/admin/owner-created/`,
   trailing-slash + API-fallback + GET server-prefs incl.
-  405-JSON and SPA-still-served checks)
+  405-JSON and SPA-still-served checks, M2.3 body-token auth:
+  each affected endpoint succeeds with only the body token and
+  with only the header token, 401s with no/bogus token, and
+  actually changes state — create-key then get-key returns the
+  new key, rename sticks, reset clears the group id, delete
+  marks the file deleted)
   + 8 sync tests (Node-oracle protobuf round-trip incl. exact
   Merkle JSON string, two-client convergence, conflicting edits
   both stored in timestamp order, encrypted-envelope verbatim
   round-trip, validation errors, old-format rejection, reset
   flow, full M2 file-management flow).
   `cargo clippy --release --all-targets`: **0 warnings**.
+  M2.3 live check against the host binary on port 5007 (temp
+  data dir, test budget only): bootstrap/login, upload, then
+  get-key / create-key / rename / reset / change-password /
+  server-prefs / delete each 200 with only the body token, 200
+  with only the header token, and 401 JSON with no token;
+  get-key after create-key returns the stored key; `/health`
+  version `0.1.3`. QEMU E2E was **not** re-run for M2.3 (the
+  ARM binary was rebuilt the same way as M1+M2/M2.1/M2.2; the
+  new auth path is covered by the API tests, host E2E and the
+  live host check).
   M2.1 live check against the host binary: `GET /account/get-user`
   with a token returns 200 JSON identical to `/account/validate`;
   without a token 401 JSON `unauthorized`; `GET
@@ -310,10 +375,10 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 - Cross build: `cargo zigbuild --release --target
   arm-unknown-linux-gnueabihf.2.31` — **exit 0**.
   Binary: `target/arm-unknown-linux-gnueabihf/release/actual-relay`
-  (also in `dist/`), v0.1.2, **2,622,296 bytes**, stripped, SHA-256
-  `971c8934e192fc14fccfc982a0d55a1b4728f484f227c5140d7b3e77d85f3ca9`
-  (v0.1.1 was 2,615,128 bytes, SHA-256
-  `374e943eb1ea68d1e8e73d6fb69c7186b8562eb814abc57405362cd95d6389ba`).
+  (also in `dist/`), v0.1.3, **2,624,728 bytes**, stripped, SHA-256
+  `f6e0199cc0e2f9f4f2836484f891ff909d2a32601d866729c63061e5cd5746ea`
+  (v0.1.2 was 2,622,296 bytes, SHA-256
+  `971c8934e192fc14fccfc982a0d55a1b4728f484f227c5140d7b3e77d85f3ca9`).
   Verified with `file`/`readelf`: ELF 32-bit LSB, ARM EABI5,
   interpreter `/lib/ld-linux-armhf.so.3`. Highest glibc symbol
   referenced is **GLIBC_2.30**, below the 2.31 pin — so it should

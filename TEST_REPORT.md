@@ -1,6 +1,76 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.3 addendum (2026-12-09, v0.1.3) — body-token auth fix (E2EE enable, rename, delete)
+
+**Diagnosis:** enabling E2EE in Actual 26.12.0 failed with "You are
+not logged in." Verified against the pinned upstream source
+(`../upstream-build/actual-26.12.0`, v26.12.0): the official
+client's `post()` helper (`packages/loot-core/src/server/post.ts`)
+sends JSON bodies with **no** `X-Actual-Token` header, and the
+session token travels in the body for `POST /sync/user-get-key
+{token, fileId}` (`checkKey`, cloud-storage.ts L80-90; also
+encryption/app.ts L81), `POST /sync/reset-user-file {token,
+fileId}` and `POST /sync/user-create-key {token, fileId, keyId,
+keySalt, testContent}` (`resetSyncState`, cloud-storage.ts
+L105-140), `POST /sync/delete-user-file {token, fileId}`
+(`removeFile`, cloud-storage.ts L414-420), `POST
+/sync/update-user-filename {token, fileId, name}`
+(preferences/app.ts L235), `POST /account/change-password
+{token, password, currentPassword}` (auth/app.ts L232) and `POST
+/account/server-prefs {token, prefs}` (preferences/app.ts L261).
+Upstream's `validateSession` (sync-server/src/util/
+validate-user.ts) reads `let { token } = req.body || {}; if
+(!token) token = req.headers['x-actual-token']`, and `/logout`
+reads `req.body?.token` directly (app-account.js L137). The relay
+only read the header, so those calls 401'd `unauthorized` and
+broke the E2EE key-make -> resetSync -> `resetSyncState` flow,
+rename and delete. (DeepSeek's task text described the same root
+cause; every endpoint and body shape above was re-verified from
+the upstream source, not taken on trust.)
+
+**Fix:** `require_session_with_body_token(state, headers,
+body_token)` in `src/handlers.rs` — prefers a valid header token,
+otherwise validates the JSON body token against the sessions
+table (never trusted unvalidated); invalid/missing token in
+either place returns the same 401 JSON. Added a `token` field to
+`FileIdBody`, `UpdateFilenameBody`, `CreateKeyBody` and
+`ChangePasswordBody`; `server_prefs` (POST) reads the token from
+its JSON value body. Used by delete/reset/get-key/create-key/
+rename/change-password/server-prefs. Audit: list, download,
+get-user-file-info, validate, get-user and `/sync` are
+header-authenticated upstream too and stay header-only; logout
+already read the body token. No auth weakened.
+
+**Tests:** `cargo test --release` **42/42 PASS** (17 unit + 17
+API + 8 sync; was 41/41 — new test is
+`body_token_auth_m2_3`: each affected endpoint 200 with only the
+body token, 200 with only the header token, 401 JSON with no
+token and with a bogus body token, invalid header + valid body
+token still 200; state verified — create-key then get-key
+returns the new key id/salt/test, rename sticks in the file
+list, reset clears the group id, delete marks the file deleted
+and change-password/server-prefs work with only the body token).
+`cargo clippy --release --all-targets`: **0 warnings**. Host E2E
+(`e2e/e2e.py`): **all checks passed**. Live check against the
+host binary on port 5007 (temp data dir, test budget only):
+bootstrap/login, upload, then get-key / create-key / rename /
+reset / change-password / server-prefs / delete each 200
+body-only, 200 header-only, 401 JSON no-token; get-key after
+create-key returns the stored key; `/health` version `0.1.3`.
+QEMU E2E was **not** re-run for M2.3 (ARM binary rebuilt the
+same way as M1+M2/M2.1/M2.2; the new auth path is covered by the
+API tests, host E2E and the live host check). Nothing was
+touched on the live Pi or in `/data`; no live budget was
+deleted or reset in testing (temp data dirs and test budgets
+only). the maintainer's final budget id
+`<budget-id>` was not used in any test.
+
+**Binary:** v0.1.3, **2,624,728 bytes**, stripped, SHA-256
+`f6e0199cc0e2f9f4f2836484f891ff909d2a32601d866729c63061e5cd5746ea`,
+ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
+`dist/` reassembled (57 MB total, same layout as v0.1.2).
 
 ## M2.2 addendum (2026-12-09, v0.1.2) — Actuali login fix + DeepSeek review fixes
 

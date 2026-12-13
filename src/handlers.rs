@@ -153,12 +153,9 @@ fn err(status: StatusCode, reason: &'static str) -> (StatusCode, Json<ErrorBody>
     (status, Json(ErrorBody { status: "error", reason }))
 }
 
-/// Validate a session token from `X-Actual-Token`. Returns the user id.
-fn require_session(state: &App, headers: &HeaderMap) -> Result<String, (StatusCode, Json<ErrorBody>)> {
-    let token = headers
-        .get("x-actual-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+/// Validate one session token against the sessions table.
+/// Returns the user id. A token is never trusted unvalidated.
+fn validate_token(state: &App, token: &str) -> Result<String, (StatusCode, Json<ErrorBody>)> {
     if token.is_empty() {
         return Err(err(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
@@ -171,6 +168,59 @@ fn require_session(state: &App, headers: &HeaderMap) -> Result<String, (StatusCo
             Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))
         }
     }
+}
+
+/// Validate a session token from `X-Actual-Token`. Returns the user id.
+fn require_session(state: &App, headers: &HeaderMap) -> Result<String, (StatusCode, Json<ErrorBody>)> {
+    let token = headers
+        .get("x-actual-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    validate_token(state, token)
+}
+
+/// M2.3 (v0.1.3): validate a session token that the official client
+/// sends in the JSON body instead of (or as well as) the
+/// `X-Actual-Token` header. Upstream `packages/sync-server/src/util/
+/// validate-user.ts` (`validateSession`, 26.12.0) does exactly this:
+/// `let { token } = req.body || {}; if (!token) token =
+/// req.headers['x-actual-token']` — the body token is the primary
+/// source for every `post()` call in loot-core (`post.ts` sets no
+/// `X-Actual-Token` header at all). The official client posts
+/// `{ token, ... }` to `/sync/user-get-key`, `/sync/reset-user-file`,
+/// `/sync/user-create-key`, `/sync/delete-user-file` (cloud-storage.ts),
+/// `/sync/update-user-filename` (preferences/app.ts) and
+/// `/account/change-password` + `/account/server-prefs` (auth/app.ts,
+/// preferences/app.ts), so a header-only check 401s them all with
+/// `{"status":"error","reason":"unauthorized"}`, which the client
+/// surfaces as "You are not logged in." — that is what broke E2EE
+/// enable (key-make -> resetSync -> `resetSyncState`) and delete.
+///
+/// This helper prefers a *valid* header token when one is present
+/// and falls back to the body token otherwise; both are validated
+/// against the sessions table either way, so authentication is not
+/// weakened — an invalid token in either place still 401s with the
+/// same JSON shape. Header-only callers (list/download/upload/sync)
+/// are unaffected.
+fn require_session_with_body_token(
+    state: &App,
+    headers: &HeaderMap,
+    body_token: Option<&str>,
+) -> Result<String, (StatusCode, Json<ErrorBody>)> {
+    let header_token = headers
+        .get("x-actual-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !header_token.is_empty() {
+        if let Ok(user_id) = validate_token(state, header_token) {
+            return Ok(user_id);
+        }
+        // Header present but invalid: fall through to the body token
+        // (upstream accepts either source); a body token that is
+        // also invalid/missing 401s below.
+    }
+    let body_token = body_token.unwrap_or("");
+    validate_token(state, body_token)
 }
 
 fn valid_uuid(value: &str) -> bool {
@@ -382,12 +432,16 @@ pub async fn get_server_prefs(
 /// Upstream `app-account.js` L355-396. Authenticated, admin-only
 /// (the relay's only user is the admin). No-op: the relay stores
 /// no server prefs, it only validates and accepts them.
+/// M2.3: the official client posts `{ token, prefs }`
+/// (preferences/app.ts) with no header, so the body token is
+/// accepted here too (validated, same as the header).
 pub async fn server_prefs(
     State(state): State<App>,
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    let user_id = require_session(&state, &headers)?;
+    let body_token = body.get("token").and_then(|t| t.as_str());
+    let user_id = require_session_with_body_token(&state, &headers, body_token)?;
     if user_id != ADMIN_USER_ID {
         return Err(err(StatusCode::FORBIDDEN, "forbidden"));
     }
@@ -420,6 +474,11 @@ pub async fn logout(
 
 #[derive(Deserialize)]
 pub struct ChangePasswordBody {
+    /// M2.3: the official client posts `{ token, password,
+    /// currentPassword }` (auth/app.ts `changePassword`) with no
+    /// `X-Actual-Token` header, so the body token is accepted
+    /// (validated) as well as the header.
+    token: Option<String>,
     password: Option<String>,
     #[serde(rename = "currentPassword")]
     current_password: Option<String>,
@@ -430,7 +489,8 @@ pub async fn change_password(
     headers: HeaderMap,
     Json(body): Json<ChangePasswordBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    let _user_id = require_session(&state, &headers)?;
+    let _user_id =
+        require_session_with_body_token(&state, &headers, body.token.as_deref())?;
     let current = body.current_password.unwrap_or_default();
     let new = body.password.unwrap_or_default();
     if !auth::is_valid_password(&new) {
@@ -850,6 +910,10 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> 
 
 #[derive(Deserialize)]
 pub struct FileIdBody {
+    /// M2.3: the official client posts `{ token, fileId }` with no
+    /// header (cloud-storage.ts), so the body token is accepted
+    /// (validated) as well as the header.
+    token: Option<String>,
     #[serde(rename = "fileId")]
     file_id: Option<String>,
 }
@@ -928,6 +992,9 @@ pub async fn get_user_file_info(
 
 #[derive(Deserialize)]
 pub struct UpdateFilenameBody {
+    /// M2.3: the official client posts `{ token, fileId, name }`
+    /// (preferences/app.ts) with no header.
+    token: Option<String>,
     #[serde(rename = "fileId")]
     file_id: Option<String>,
     name: Option<String>,
@@ -938,8 +1005,9 @@ pub async fn update_user_filename(
     headers: HeaderMap,
     Json(body): Json<UpdateFilenameBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    let user_id = require_session(&state, &headers)?;
-    let file = file_from_body(&state, &FileIdBody { file_id: body.file_id })?;
+    let user_id =
+        require_session_with_body_token(&state, &headers, body.token.as_deref())?;
+    let file = file_from_body(&state, &FileIdBody { token: None, file_id: body.file_id })?;
     require_file_access(&file, &user_id)?;
     let Some(name) = body.name.filter(|n| !n.trim().is_empty()) else {
         return Err(err(StatusCode::BAD_REQUEST, "invalid-name"));
@@ -960,7 +1028,10 @@ pub async fn delete_user_file(
 ) -> Response {
     // Returns `Response` (not the usual tuple) so the 422 case can
     // carry upstream's exact body, including `details`.
-    let user_id = match require_session(&state, &headers) {
+    // M2.3: the official client posts `{ token, fileId }` with no
+    // header (cloud-storage.ts `removeFile`), so the body token is
+    // accepted (validated) as well as the header.
+    let user_id = match require_session_with_body_token(&state, &headers, body.token.as_deref()) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
     };
@@ -994,7 +1065,11 @@ pub async fn reset_user_file(
     headers: HeaderMap,
     Json(body): Json<FileIdBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    let user_id = require_session(&state, &headers)?;
+    // M2.3: the official client posts `{ token, fileId }` with no
+    // header (cloud-storage.ts `resetSyncState`), so the body token
+    // is accepted (validated) as well as the header.
+    let user_id =
+        require_session_with_body_token(&state, &headers, body.token.as_deref())?;
     let file = file_from_body(&state, &body)?;
     require_file_owner(&file, &user_id)?;
     let old_group = file.group_id.clone();
@@ -1016,7 +1091,11 @@ pub async fn user_get_key(
     headers: HeaderMap,
     Json(body): Json<FileIdBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    let user_id = require_session(&state, &headers)?;
+    // M2.3: the official client posts `{ token, fileId }` with no
+    // header (cloud-storage.ts `checkKey`, encryption/app.ts), so
+    // the body token is accepted (validated) as well as the header.
+    let user_id =
+        require_session_with_body_token(&state, &headers, body.token.as_deref())?;
     let file = file_from_body(&state, &body)?;
     require_file_access(&file, &user_id)?;
     Ok(Json(json!({
@@ -1031,6 +1110,11 @@ pub async fn user_get_key(
 
 #[derive(Deserialize)]
 pub struct CreateKeyBody {
+    /// M2.3: the official client posts `{ token, fileId, keyId,
+    /// keySalt, testContent }` with no header (cloud-storage.ts
+    /// `resetSyncState`), so the body token is accepted (validated)
+    /// as well as the header.
+    token: Option<String>,
     #[serde(rename = "fileId")]
     file_id: Option<String>,
     #[serde(rename = "keyId")]
@@ -1046,10 +1130,12 @@ pub async fn user_create_key(
     headers: HeaderMap,
     Json(body): Json<CreateKeyBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    let user_id = require_session(&state, &headers)?;
+    let user_id =
+        require_session_with_body_token(&state, &headers, body.token.as_deref())?;
     let file = file_from_body(
         &state,
         &FileIdBody {
+            token: None,
             file_id: body.file_id,
         },
     )?;
