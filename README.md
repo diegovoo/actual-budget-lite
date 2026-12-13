@@ -1,10 +1,19 @@
-# actual-sync-relay
+# Actual Budget Lite
 
-A tiny, sync-only server for [Actual Budget](https://actualbudget.org/),
-written in Rust. It replaces *only* Actual's Node sync server: the
-official web client and mobile apps (including third-party clients
-such as Actuali) work unchanged, and all budgeting logic stays in
-the clients. The relay is just the postbox they sync through.
+> **Unofficial community project.** Actual Budget Lite is **not**
+> affiliated with, endorsed by, or supported by the Actual Budget
+> project or its contributors. The name "Actual Budget" is used
+> only to describe compatibility with the Actual Budget clients.
+> For the official server, use
+> [actualbudget/actual](https://github.com/actualbudget/actual).
+
+A stripped-down, lightweight sync server for
+[Actual Budget](https://actualbudget.org/), written in Rust, for
+hardware that can't run the full Actual server. It replaces *only*
+Actual's Node sync server: the official web client and mobile apps
+(including third-party clients such as Actuali) work unchanged,
+and all budgeting logic stays in the clients. The relay is just
+the postbox they sync through.
 
 It was built to run 24/7 on very small hardware — it is developed
 and tested on a Raspberry Pi Zero W (ARMv6, 512 MB RAM), where it
@@ -13,7 +22,9 @@ portable Rust and builds for any target Cargo supports.
 
 > **Not affiliated with the Actual Budget project.** This is an
 > independent, unofficial reimplementation of the sync-server side
-> of Actual's protocol. If you want the full Actual server, use
+> of Actual's protocol, and "Actual Budget" in the project name
+> refers only to client compatibility. If you want the full
+> Actual server, use
 > [actualbudget/actual](https://github.com/actualbudget/actual).
 
 ## What it does

@@ -1,4 +1,11 @@
-# Installing actual-sync-relay
+# Installing Actual Budget Lite
+
+> **Unofficial community project.** Actual Budget Lite is **not**
+> affiliated with, endorsed by, or supported by the Actual Budget
+> project or its contributors. The name "Actual Budget" is used
+> only to describe compatibility with the Actual Budget clients.
+> For the official server, see
+> [actualbudget/actual](https://github.com/actualbudget/actual).
 
 The relay is a single static-ish Rust binary plus a directory of
 static web-client files. There are no prebuilt binaries in this
@@ -13,8 +20,8 @@ compiles `proto/sync.proto`; on Debian/Ubuntu:
 `sudo apt install protobuf-compiler`).
 
 ```sh
-git clone <this-repo> actual-sync-relay
-cd actual-sync-relay
+git clone <this-repo> actual-budget-lite
+cd actual-budget-lite
 cargo build --release
 # binary: target/release/actual-relay
 ```
