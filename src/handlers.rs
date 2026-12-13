@@ -569,12 +569,14 @@ pub async fn relay_info() -> Html<String> {
          GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
          The Bank Sync page in Settings still shows provider cards, \
          with a banner explaining bank sync is not part of this \
-         relay; clicking Set up, Link account or Set up bank sync \
-         shows a notice instead of opening the setup wizard. That \
-         is expected, not a bug in your credentials.</li><li>API \
-         keys — listing returns an empty list; creating a key is \
-         not supported. The Security section in Settings shows a \
-         banner saying so.</li><li>OpenID — password login only.</li><li>Multi-user — one user, one \
+         relay and its buttons greyed out; clicking Set up, Link \
+         account or Set up bank sync shows a notice instead of \
+         opening the setup wizard. That is expected, not a bug in \
+         your credentials.</li><li>API keys — listing returns an \
+         empty list; creating a key is not supported. The Security \
+         section in Settings shows a banner saying so, and its \
+         buttons are greyed out.</li><li>OpenID — password login \
+         only.</li><li>Multi-user — one user, one \
          password.</li></ul>\
          <p>Budget data lives in /data on the Pi. \
          <a href=\"/\">Open Actual Budget</a></p></body></html>",
@@ -612,11 +614,27 @@ pub async fn relay_info() -> Html<String> {
 /// variables (`--color-noticeBackground` etc. on `:root`), so
 /// light/dark/custom themes are followed automatically, with
 /// literal fallbacks if a future client drops the variables.
+///
+/// M2.15 (v0.1.15): dead entry points are also greyed out
+/// (reduced opacity, desaturation, `not-allowed` cursor) so
+/// they look unavailable before being clicked — the maintainer's
+/// Option 2, on top of the M2.14 banners. They stay clickable
+/// (no `disabled`, no `pointer-events:none`) so the notice
+/// still explains why. Greying reuses the exact click matcher
+/// (`deadButtonMessage`), so a button is greyed iff its click
+/// is intercepted — the two can never drift apart, and working
+/// controls (nav links, "Edit"/"Unlink account", "Add
+/// account") are never touched. It adds one CSS class +
+/// `aria-disabled` to matched buttons (the one deliberate,
+/// minimal React-DOM touch: React only rewrites `className`
+/// when its own value changes, and the 400 ms poll re-applies
+/// after any re-render) plus one `<style>` in `<head>`.
 const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
 // M2.10, v0.1.10; M2.11, v0.1.11 status stubs + SW activation;
-// M2.14, v0.1.14 Bank Sync banner) — served by the relay and
-// injected into index.html at serve time. The official web
-// client files on disk are never modified.
+// M2.14, v0.1.14 banners; M2.15, v0.1.15 greyed dead buttons)
+// — served by the relay and injected into index.html at serve
+// time. The official web client files on disk are never
+// modified.
 //
 // The relay deliberately has no bank sync, OpenID or API keys,
 // but the stock client still shows working-looking buttons for
@@ -628,10 +646,12 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
 // Fail-safe by design: matching is by exact English button label
 // (plus the OpenID button's stable id). If a future client
 // renames a label or restructures Settings, nothing matches,
-// nothing is intercepted, and the buttons behave exactly as they
-// did before this script existed. It never mutates React-owned
-// DOM — the toast is its own node appended to <body>, outside
-// #root — and everything is wrapped so an error here cannot
+// nothing is intercepted or greyed, and the buttons behave
+// exactly as they did before this script existed. The toast and
+// banners are its own nodes appended to <body>, outside #root;
+// the only React-DOM touch is one CSS class + aria-disabled on
+// matched dead buttons (M2.15), re-applied by the poll after
+// any re-render. Everything is wrapped so an error here cannot
 // touch the app.
 (function () {
   'use strict';
@@ -645,6 +665,10 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
     ];
     var toast = null;
     var timer = null;
+    // M2.15: declared up here because syncUi() runs before the
+    // greying section below is evaluated (var assignment does
+    // not hoist, only the declaration does).
+    var DEAD_CLASS = 'actual-relay-dead';
 
     function showNotice(message) {
       try {
@@ -810,10 +834,15 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       }
     }
 
-    syncBanners();
-    setInterval(syncBanners, 400);
-    window.addEventListener('popstate', syncBanners);
-    window.addEventListener('hashchange', syncBanners);
+    function syncUi() {
+      syncBanners();
+      greyDeadButtons();
+    }
+
+    syncUi();
+    setInterval(syncUi, 400);
+    window.addEventListener('popstate', syncUi);
+    window.addEventListener('hashchange', syncUi);
 
     function buttonText(el) {
       return (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -837,6 +866,116 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       return false;
     }
 
+    // The single matcher for dead entry points, shared by the
+    // click interception below and the M2.15 greying: a button
+    // is greyed iff its click is intercepted, so the visual
+    // state can never drift from the behaviour. Returns the
+    // notice message for a dead button, null for anything that
+    // works (nav "Bank Sync" links are <a>, not <button>, and
+    // "Edit"/"Unlink account"/"Add account" labels never
+    // match).
+    function deadButtonMessage(button) {
+      var label = buttonText(button);
+      if (
+        button.id === 'start-using' ||
+        label === 'Start using OpenID'
+      ) {
+        return (
+          "OpenID isn't part of this relay. Password login " +
+          'only — see /relay for what this server does.'
+        );
+      }
+      if (
+        (label === 'Set up' || label === 'Edit setup') &&
+        hasProviderAncestor(button)
+      ) {
+        return (
+          "Bank sync isn't part of this relay. This server " +
+          "only syncs your budget — see /relay for what's " +
+          'included.'
+        );
+      }
+      if (
+        // M2.10: every other entry point into bank sync.
+        // In client 26.12.0 each of these labels exists
+        // only on bank-sync controls: "Link account"
+        // (account menu, Bank Sync page rows, mobile list —
+        // all open the provider chooser), "Set up bank
+        // sync" (Add account modal), "Link bank account"
+        // (provider cards; disabled until configured, which
+        // never happens here) and the account-header
+        // "Bank Sync" button (shown only for accounts linked
+        // on a previous server; the sidebar/settings nav
+        // entries with the same text are links, not
+        // buttons, so they are never matched).
+        label === 'Link account' ||
+        label === 'Set up bank sync' ||
+        label === 'Link bank account' ||
+        label === 'Bank Sync'
+      ) {
+        return (
+          "Bank sync isn't part of this relay. This server " +
+          "only syncs your budget — see /relay for what's " +
+          'included.'
+        );
+      }
+      if (label === 'Add key') {
+        return (
+          "API keys aren't part of this relay. See /relay " +
+          'for what this server does.'
+        );
+      }
+      return null;
+    }
+
+    // M2.15 (v0.1.15): grey out dead buttons so they look
+    // unavailable before being clicked (the maintainer's Option 2, on
+    // top of the M2.14 banners). Visual only: reduced opacity,
+    // slight desaturation, not-allowed cursor — but the button
+    // stays clickable (no disabled attribute, no
+    // pointer-events:none) so the notice still explains why.
+    // Opacity/filter are theme-agnostic, so light/dark/custom
+    // themes all work. Applied via one injected stylesheet +
+    // a class on matched buttons; the existing 400 ms poll
+    // re-applies after SPA navigation or React re-renders
+    // (which may rewrite className), and removes the class
+    // from anything that no longer matches. A MutationObserver
+    // was rejected: our own class writes would retrigger it,
+    // and the poll already exists for the banners.
+    function ensureDeadStyle() {
+      if (document.getElementById('actual-relay-dead-style')) return;
+      var style = document.createElement('style');
+      style.id = 'actual-relay-dead-style';
+      style.textContent =
+        '.' + DEAD_CLASS + '{opacity:.45!important;' +
+        'filter:grayscale(.6);cursor:not-allowed!important}' +
+        '.' + DEAD_CLASS + ':hover{opacity:.45!important}' +
+        '.' + DEAD_CLASS + ' *{cursor:not-allowed!important}';
+      (document.head || document.documentElement).appendChild(style);
+    }
+
+    function greyDeadButtons() {
+      try {
+        if (!document.body) return;
+        ensureDeadStyle();
+        var buttons = document.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) {
+          var button = buttons[i];
+          var dead = deadButtonMessage(button) !== null;
+          var greyed = button.classList.contains(DEAD_CLASS);
+          if (dead && !greyed) {
+            button.classList.add(DEAD_CLASS);
+            button.setAttribute('aria-disabled', 'true');
+          } else if (!dead && greyed) {
+            button.classList.remove(DEAD_CLASS);
+            button.removeAttribute('aria-disabled');
+          }
+        }
+      } catch (e) {
+        // Fail safe: no greying, app unaffected.
+      }
+    }
+
     document.addEventListener(
       'click',
       function (event) {
@@ -845,50 +984,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
           if (!target || typeof target.closest !== 'function') return;
           var button = target.closest('button');
           if (!button) return;
-          var label = buttonText(button);
-          var message = null;
-          if (
-            button.id === 'start-using' ||
-            label === 'Start using OpenID'
-          ) {
-            message =
-              "OpenID isn't part of this relay. Password login " +
-              'only — see /relay for what this server does.';
-          } else if (
-            (label === 'Set up' || label === 'Edit setup') &&
-            hasProviderAncestor(button)
-          ) {
-            message =
-              "Bank sync isn't part of this relay. This server " +
-              "only syncs your budget — see /relay for what's " +
-              'included.';
-          } else if (
-            // M2.10: every other entry point into bank sync.
-            // In client 26.12.0 each of these labels exists
-            // only on bank-sync controls: "Link account"
-            // (account menu, Bank Sync page rows, mobile list —
-            // all open the provider chooser), "Set up bank
-            // sync" (Add account modal), "Link bank account"
-            // (provider cards; disabled until configured, which
-            // never happens here) and the account-header
-            // "Bank Sync" button (shown only for accounts linked
-            // on a previous server; the sidebar/settings nav
-            // entries with the same text are links, not
-            // buttons, so they are never matched).
-            label === 'Link account' ||
-            label === 'Set up bank sync' ||
-            label === 'Link bank account' ||
-            label === 'Bank Sync'
-          ) {
-            message =
-              "Bank sync isn't part of this relay. This server " +
-              "only syncs your budget — see /relay for what's " +
-              'included.';
-          } else if (label === 'Add key') {
-            message =
-              "API keys aren't part of this relay. See /relay " +
-              'for what this server does.';
-          }
+          var message = deadButtonMessage(button);
           if (!message) return;
           event.preventDefault();
           event.stopPropagation();

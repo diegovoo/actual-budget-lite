@@ -1,6 +1,39 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13; M2.14 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13; M2.14 addendum: 2026-12-13; M2.15 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.15 addendum (2026-12-13, v0.1.15) — greyed dead buttons
+
+the maintainer picked Option 2 (grey out dead buttons) on top of the
+M2.14 banners. **Change:** notice script factors the click
+matcher into `deadButtonMessage()` and greys every button it
+matches (class `actual-relay-dead`: opacity .45,
+grayscale(.6), not-allowed cursor, aria-disabled; still
+clickable, no disabled/pointer-events). Existing 400 ms poll
+re-applies after SPA navigation/React re-renders. Working
+controls never match the matcher, so are never greyed.
+
+**Caught by the sweep:** first run applied the class with no
+visual effect (computed opacity 1) — `DEAD_CLASS` var was
+assigned after the first `syncUi()` call, stylesheet read
+`.undefined`. Fixed by declaring it at the top; sweep now
+asserts computed opacity/cursor per button.
+
+**Tests:** cargo **56/56**, clippy 0 warnings. Host E2E
+**65 PASS** + restore drill OK. Install-rollback **45/45**.
+QEMU E2E all checks (ARM binary 2,676,440 bytes, max glibc
+GLIBC_2.30, SHA-256 in dist/SHA256SUMS). Headless settings
+sweep **298 PASS, 0 FAIL** — every dead button greyed with
+computed opacity<1/not-allowed/aria-disabled and no disabled
+attribute (Link bank account keeps the client's own disabled
+state), nav Bank Sync link + Add account asserted not
+greyed, synthetic matcher cases (account-header "Bank Sync"
+greyed; Edit/Unlink/Add account/unscoped "Set up"/nav link
+not greyed), clicks still notice-only with no wizard/toast/
+failed request, banners unchanged, fresh + upgrade (<=2
+normal reloads). Screenshots (Bank Sync + Security with
+greyed buttons) saved with the package in
+`your_files/actual-budget-pi/`. `dist/VERSION` = 0.1.15.
 
 ## M2.14 addendum (2026-12-13, v0.1.14) — banners on unimplemented surfaces
 

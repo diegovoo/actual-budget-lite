@@ -4,6 +4,46 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.15 — 2026-12-13 — greyed dead buttons (M2.15)
+
+- the maintainer picked Option 2 on top of the v0.1.14 banners: dead
+  buttons should also *look* unavailable before being clicked.
+- Every intercepted entry point (5x "Set up", "Link bank
+  account", "Edit setup", every "Link account" row,
+  account-header "Bank Sync", Add-account "Set up bank sync",
+  OpenID "Start using OpenID", "Add key") now gets a visual
+  disabled treatment: opacity .45, grayscale(.6),
+  not-allowed cursor, aria-disabled. Still clickable — no
+  disabled attribute, no pointer-events:none — so the notice
+  still explains why. Opacity/filter are theme-agnostic
+  (light/dark/custom all work).
+- Greying reuses the exact click matcher
+  (deadButtonMessage, factored out of the click handler), so
+  greyed iff intercepted; working controls (nav "Bank Sync"
+  link, "Edit"/"Unlink account", "Add account") never match.
+  One injected <style> + one class (actual-relay-dead),
+  re-applied by the existing 400 ms poll after SPA
+  navigation/React re-renders, removed if a button stops
+  matching. MutationObserver rejected (own class writes would
+  retrigger it). Fail-safe: any error = no greying.
+- Caught in verification: first sweep run showed class
+  applied but no visual effect — DEAD_CLASS was assigned
+  after the first syncUi() call, so the stylesheet read
+  ".undefined". Declaration moved to the top; computed
+  opacity/cursor now asserted in the sweep so this cannot
+  regress silently.
+- Tests: headless settings sweep 298 PASS 0 FAIL (greyed +
+  computed style asserted per dead button, working controls
+  asserted not greyed incl. synthetic account-header Bank
+  Sync / Edit / Unlink / unscoped Set up cases, clicks still
+  notice-only, banners unchanged, fresh + upgrade), cargo
+  56/56, clippy 0, host E2E 65 PASS + restore drill,
+  install-rollback 45/45, QEMU E2E all checks. ARM binary
+  2,676,440 bytes, max glibc GLIBC_2.30.
+- Install v0.1.15 over v0.1.14 as usual, reload normally
+  twice. Bank Sync / Security buttons now look disabled;
+  clicking still shows the notice.
+
 ## 0.1.14 — 2026-12-13 — banners on unimplemented surfaces (M2.14)
 
 - the maintainer installed v0.1.13: Bank Sync page finally calm, no

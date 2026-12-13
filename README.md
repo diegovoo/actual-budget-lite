@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.14 (M2.14 banners on unimplemented surfaces)
+# actual-relay — M1+M2, v0.1.15 (M2.15 greyed dead buttons)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -30,7 +30,9 @@ accept header or body token, auth failures journal-logged —
 install v0.1.13; v0.1.13 installed 2026-12-13 — Bank Sync
 page calm, no error toast; v0.1.14 built and packaged
 2026-12-13 — banners explaining Bank Sync and API keys/OpenID
-are not part of this relay — install v0.1.14).**
+are not part of this relay — install v0.1.14; v0.1.15 built
+and packaged 2026-12-13 — dead buttons also greyed out —
+install v0.1.15).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so
