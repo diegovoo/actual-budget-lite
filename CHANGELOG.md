@@ -4,6 +4,62 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.9 — 2026-12-12 — fail-safe UI notice for dead buttons (M2.9)
+
+- the maintainer approved the injection approach with two conditions:
+  nothing to redo at each Actual upgrade, nothing that can break
+  the UI (design verified against pinned 26.12.0 source;
+  addendum 2026-12-12 in
+  `../files/relay-ui-unimplemented-features.md`). Two layers:
+- Descriptive OpenID error: `/openid/*` 404s now carry reason
+  `openid-not-built-into-this-relay` instead of `not-found`.
+  Loot-core's `post()` propagates the JSON `reason` verbatim and
+  the OpenID error mapper interpolates it, so the UI shows
+  "(ref: openid-not-built-into-this-relay)". Never HTTP 500 —
+  the client forces that reason to "internal". Bank sync
+  swallows the reason in its error mapper (always "(ref:
+  failed)", Enable Banking hardcoded), so it keeps `not-found`
+  and is covered by the notice script instead. The rejected
+  alternative — a 200 `{status:"ok", data:{error:…}}` envelope
+  trick to force text on the bank-sync screen — was not done:
+  lying about HTTP success for an unimplemented endpoint.
+- Click-interception notice: the relay inserts
+  `<script src="/relay-notice.js" defer>` into `index.html` at
+  serve time (`/`, `/index.html`, SPA deep links; external
+  same-origin file, allowed by the relay CSP) and serves the
+  script itself — the built client files on disk are never
+  modified, and a client upgrade cannot clobber the script. One
+  capture-phase delegated click listener matches the five Bank
+  Sync "Set up" buttons (exact English label, scoped by a
+  provider name in an ancestor), the OpenID button (stable
+  `id="start-using"`, "Start using OpenID" label fallback) and
+  "Add key"; on a match it stops the click before React sees it
+  and shows a small toast outside `#root` ("Bank sync isn't
+  part of this relay…") instead of opening the dead setup
+  wizard. No credentials typed, no React DOM mutated.
+- Service-worker pickup: `sw.js` is served with its `index.html`
+  precache revision rewritten (`-relay1` suffix, deterministic,
+  no-op if the pattern is absent — e.g. `revision:null`), so
+  existing installs refetch the injected index instead of
+  serving the original from the precache forever; applying the
+  update may show the app's one-time "update ready" prompt.
+  Transformed `index.html`/`sw.js` and the script are served
+  `no-cache`.
+- Fail-safe: if a future client renames those labels or
+  restructures Settings, nothing matches and the buttons behave
+  exactly as before v0.1.9 (generic errors + the descriptive
+  OpenID reason); if the labels stay, it keeps working through
+  upgrades untouched. English labels only. At most a label grep
+  when the monthly release check reports a new Actual version.
+- Tests: 55/55 (22 unit incl. 4 new transform tests, 25 API
+  incl. 2 new M2.9 tests, 8 sync), clippy 0 warnings, host E2E
+  all checks + restore drill, install-rollback 45/45, live
+  temp-instance check. Not verified without the live UI: toast
+  appearance in themes, service-worker update flow on an
+  existing install (incl. iOS Safari).
+- Includes everything in v0.1.8 (installed and confirmed
+  working 2026-12-12, E2EE on).
+
 ## 0.1.8 — 2026-12-10 — relay UI: API-keys stub + /relay info page (M2.8)
 
 - API-keys stub (relay UI inventory, 2026-12-10): `GET /api-keys`

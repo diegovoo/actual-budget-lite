@@ -72,6 +72,14 @@
 //!   multi-user), so there is one honest place to point at. Nothing
 //!   in the React client links to it — it is reached by URL,
 //!   README and install output.
+//! * `GET /relay-notice.js` (M2.9, v0.1.9) — small click-
+//!   interception script the relay injects into `index.html` at
+//!   serve time (see `lib.rs`): clicks on the Bank Sync "Set up",
+//!   OpenID and API-keys "Add key" buttons show a short notice
+//!   instead of opening dead setup wizards. Fail-safe: if a future
+//!   client renames those labels, nothing matches and the buttons
+//!   behave exactly as before. The built client files on disk are
+//!   never modified.
 //! * `POST /account/server-prefs` — upstream `app-account.js` L355-396,
 //!   authenticated + admin-only: body `{"prefs": {...}}` (missing or
 //!   non-object prefs → HTTP 400 `invalid-prefs`), success
@@ -393,10 +401,10 @@ pub async fn list_api_keys(
 /// what this relay is and what it does not do. Unauthenticated,
 /// like `/health` and `/info`: it contains no secrets, only the
 /// relay + pinned-client versions and the unsupported-feature list.
-/// Deliberately NOT injected into the React client: the client is
-/// the official build, untouched, and there is no server hook in
-/// 26.12.0 that can hide its Bank Sync / OpenID buttons — those
-/// keep their honest 404 JSON errors instead of fake success.
+/// Since M2.9 the web client's dead Bank Sync / OpenID / Add-key
+/// buttons show a notice pointing here (see `relay_notice_js`);
+/// the client files on disk are still the untouched official
+/// build — the notice script is injected at serve time.
 pub async fn relay_info() -> Html<String> {
     Html(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -413,8 +421,9 @@ pub async fn relay_info() -> Html<String> {
          relay)</li><li>Daily backups on the Pi</li></ul>\
          <h2>What it does NOT do</h2><ul><li>Bank sync — no \
          GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
-         The Bank Sync page in Settings will fail if you try to set \
-         a provider up; that is expected, not a bug in your \
+         The Bank Sync page in Settings still shows provider cards; \
+         clicking Set up shows a notice instead of opening the \
+         setup wizard. That is expected, not a bug in your \
          credentials.</li><li>API keys — listing returns an empty \
          list; creating a key is not supported.</li><li>OpenID — \
          password login only.</li><li>Multi-user — one user, one \
@@ -424,6 +433,162 @@ pub async fn relay_info() -> Html<String> {
         env!("CARGO_PKG_VERSION"),
         ACTUAL_CLIENT_VERSION,
     ))
+}
+
+/// M2.9: the click-interception notice script, served by the relay
+/// itself at `GET /relay-notice.js` and injected into `index.html`
+/// at serve time (see `lib.rs` `fallback_handler`). It lives in
+/// the binary, not in `web/`, so a web-client upgrade can never
+/// clobber it, and the official client files on disk stay
+/// untouched. Matching is by exact English button label (plus the
+/// OpenID button's stable `id="start-using"`): if a future client
+/// renames a label, nothing matches and the buttons behave exactly
+/// as they did before this script existed — fail-safe, no rebuild
+/// needed at upgrade time. It never mutates React-owned DOM; the
+/// toast is its own node appended to `<body>`, outside `#root`.
+const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9) — served by the
+// relay and injected into index.html at serve time. The official
+// web client files on disk are never modified.
+//
+// The relay deliberately has no bank sync, OpenID or API keys,
+// but the stock client still shows working-looking buttons for
+// them, opening setup wizards that fail with generic (or
+// misleading) errors after real credentials are typed in. This
+// script intercepts clicks on those buttons before React sees
+// them and shows a short notice instead.
+//
+// Fail-safe by design: matching is by exact English button label
+// (plus the OpenID button's stable id). If a future client
+// renames a label or restructures Settings, nothing matches,
+// nothing is intercepted, and the buttons behave exactly as they
+// did before this script existed. It never mutates React-owned
+// DOM — the toast is its own node appended to <body>, outside
+// #root — and everything is wrapped so an error here cannot
+// touch the app.
+(function () {
+  'use strict';
+  try {
+    var PROVIDERS = [
+      'GoCardless',
+      'SimpleFIN',
+      'Pluggy.ai',
+      'Akahu',
+      'Enable Banking'
+    ];
+    var toast = null;
+    var timer = null;
+
+    function showNotice(message) {
+      try {
+        if (toast && toast.parentNode) {
+          toast.parentNode.removeChild(toast);
+        }
+        if (timer) clearTimeout(timer);
+        toast = document.createElement('div');
+        toast.setAttribute('role', 'status');
+        toast.textContent = message;
+        toast.style.cssText =
+          'position:fixed;left:50%;bottom:24px;' +
+          'transform:translateX(-50%);z-index:2147483647;' +
+          'max-width:min(90vw,480px);padding:12px 16px;' +
+          'border-radius:8px;background:#1f2430;color:#fff;' +
+          'font:14px/1.45 -apple-system,BlinkMacSystemFont,' +
+          '"Segoe UI",Roboto,sans-serif;' +
+          'box-shadow:0 4px 24px rgba(0,0,0,.35);' +
+          'text-align:center;';
+        document.body.appendChild(toast);
+        timer = setTimeout(function () {
+          if (toast && toast.parentNode) {
+            toast.parentNode.removeChild(toast);
+          }
+          toast = null;
+        }, 5000);
+      } catch (e) {
+        // The notice is best-effort; never break the app for it.
+      }
+    }
+
+    function buttonText(el) {
+      return (el.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    // "Set up" is scoped to the bank-sync provider cards: a
+    // provider name must appear in a nearby ancestor. In client
+    // 26.12.0 that exact label exists only on those five cards;
+    // the ancestor check keeps a future same-labelled button
+    // elsewhere from being intercepted.
+    function hasProviderAncestor(el) {
+      var node = el;
+      for (var i = 0; i < 10 && node; i++) {
+        node = node.parentElement;
+        if (!node) break;
+        var text = node.textContent || '';
+        for (var j = 0; j < PROVIDERS.length; j++) {
+          if (text.indexOf(PROVIDERS[j]) !== -1) return true;
+        }
+      }
+      return false;
+    }
+
+    document.addEventListener(
+      'click',
+      function (event) {
+        try {
+          var target = event.target;
+          if (!target || typeof target.closest !== 'function') return;
+          var button = target.closest('button');
+          if (!button) return;
+          var label = buttonText(button);
+          var message = null;
+          if (
+            button.id === 'start-using' ||
+            label === 'Start using OpenID'
+          ) {
+            message =
+              "OpenID isn't part of this relay. Password login " +
+              'only — see /relay for what this server does.';
+          } else if (label === 'Set up' && hasProviderAncestor(button)) {
+            message =
+              "Bank sync isn't part of this relay. This server " +
+              "only syncs your budget — see /relay for what's " +
+              'included.';
+          } else if (label === 'Add key') {
+            message =
+              "API keys aren't part of this relay. See /relay " +
+              'for what this server does.';
+          }
+          if (!message) return;
+          event.preventDefault();
+          event.stopPropagation();
+          showNotice(message);
+        } catch (e) {
+          // Fail safe: let the click through untouched.
+        }
+      },
+      true // capture phase: run before React's root listener
+    );
+  } catch (e) {
+    // Fail safe: no interception at all.
+  }
+})();
+"##;
+
+/// M2.9: `GET /relay-notice.js` — the notice script above,
+/// unauthenticated like `/relay` (it contains no secrets).
+/// `no-cache` so a stale copy can never pin an old script after
+/// a relay upgrade.
+pub async fn relay_notice_js() -> Response {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        RELAY_NOTICE_JS,
+    )
+        .into_response()
 }
 
 // -- account -----------------------------------------------------------

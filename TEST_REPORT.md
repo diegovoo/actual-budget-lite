@@ -1,6 +1,81 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.9 addendum (2026-12-12, v0.1.9) — fail-safe UI notice for dead buttons
+
+**Diagnosis:** v0.1.8 (installed 2026-12-12, E2EE on) left the
+Bank Sync provider cards and the OpenID button looking
+functional: clicking "Set up" opened a credential wizard that
+failed generically ("(ref: failed)"; Enable Banking misleadingly
+"Could not validate the credentials…"), and OpenID failed with
+"(ref: not-found)". the maintainer approved fixing this only if it needs
+no rework at each Actual upgrade and cannot break the UI
+(design verified against pinned 26.12.0 source; addendum
+2026-12-12 in `../files/relay-ui-unimplemented-features.md`).
+Error-message-only cannot cover bank sync: its error mapper
+swallows the relay's `reason`; only OpenID interpolates it.
+
+**Fix:** two complementary, fail-safe layers. (1) `/openid/*`
+404s carry reason `openid-not-built-into-this-relay` (never
+HTTP 500 — the client forces that reason to "internal"), so the
+UI shows "(ref: openid-not-built-into-this-relay)". (2)
+Click-interception injection: `index.html` is served with
+`<script src="/relay-notice.js" defer>` inserted before
+`</head>` at serve time (`/`, `/index.html`, SPA deep links;
+built files on disk never modified), the relay serves the
+script itself, and `sw.js` is served with its `index.html`
+precache revision rewritten (`-relay1` suffix, deterministic,
+no-op if the pattern is absent) so existing installs refetch
+the injected index; transformed responses and the script are
+`no-cache`. The script is one capture-phase delegated click
+listener matching the five Bank Sync "Set up" buttons (exact
+English label, provider name in an ancestor), OpenID
+(`#start-using`, label fallback) and "Add key"; on a match it
+stops the click before React sees it and shows a toast outside
+`#root`. No React DOM mutated. If a future client renames the
+labels, nothing matches and behaviour reverts to pre-v0.1.9 —
+no rebuild needed at upgrade time.
+
+**Tests:** `cargo test --release`: **55 passed, 0 failed** —
+22 unit (incl. 4 new transform tests: injection before
+`</head>` + idempotent, no-`</head>` no-op, sw revision
+rewrite + idempotent, `revision:null`/absent/unterminated
+no-ops) + 25 API (incl. 2 new: `relay_notice_injection_and_
+openid_reason` — OpenID enable/config/disable 404 with the
+descriptive reason, `/secret` keeps `not-found`, injection +
+`no-cache` on `/`, `/index.html`, `/login`, deep link, on-disk
+`web/index.html`/`web/sw.js` untouched, script served as
+JavaScript with the label/id matchers, served `sw.js` exactly
+7 bytes longer than on disk, favicon still served;
+`relay_notice_transforms_noop_on_unrecognised_client` —
+synthetic no-`</head>` index and pattern-less/`revision:null`
+sw.js served byte-identical) + 8 sync. Clippy
+`--release --all-targets`: 0 warnings. Host E2E
+(`e2e/e2e.py`): **all checks passed** (58 PASS) ending
+"Restore drill OK". Install-rollback test: **45/45**. QEMU E2E
+against the ARM binary: **all checks passed**. Live temp
+instance on 127.0.0.1:5007 (host and ARM-under-QEMU): `/health`
+version `0.1.9`, `/info` build.version `26.12.0` with
+relayVersion `0.1.9`, `POST /openid/enable` →
+`{"reason":"openid-not-built-into-this-relay","status":"error"}`,
+`/` and `/login` carry the injected script with `no-cache`,
+`/relay-notice.js` 200 `application/javascript` (syntax
+checked with `node --check`), `/sw.js` revision
+`4f4d77de…-relay1`, favicon 200. ARM binary 2,646,488 bytes,
+ELF 32-bit ARM EABI5, interpreter `/lib/ld-linux-armhf.so.3`,
+max glibc GLIBC_2.30 (2.31 pin OK), SHA-256
+`44c4218a130c633f5e901960ccdee3ae95c7dd8ec5e6a8a20976a3758c0aa9c4`.
+`dist/` 57 MB, `dist/VERSION` = 0.1.9.
+
+**Not verified (needs the live UI on the maintainer's install):**
+capture-phase interception + toast behaviour in the real app
+(React root listener ordering, themes, mobile layout);
+service-worker update flow end-to-end on the existing install,
+incl. the one-time "update ready" prompt and iOS Safari SW
+quirks; exact Spanish labels (English matching only — switching
+UI language disables interception, fail-safe). Nothing was
+deployed to the Pi; the maintainer installs v0.1.9 himself.
 
 ## M2.8 addendum (2026-12-10, v0.1.8) — relay UI: API-keys stub + /relay info page
 

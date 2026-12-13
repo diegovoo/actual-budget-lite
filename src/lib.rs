@@ -24,6 +24,19 @@
 //!   `{"status":"ok","data":{"prefs":{}}}`.
 //! * `GET /api-keys` (stub: `{"status":"ok","data":[]}`, authenticated)
 //!   and `GET /relay` (plain HTML info page) — M2.8, v0.1.8.
+//! * M2.9, v0.1.9: fail-safe notice for the client's dead Bank
+//!   Sync / OpenID / Add-key buttons. `/openid/*` 404s carry the
+//!   descriptive reason `openid-not-built-into-this-relay` (the
+//!   client interpolates it into its error message), and
+//!   `index.html` is served with `<script src="/relay-notice.js">`
+//!   injected at serve time — the script intercepts clicks on
+//!   those buttons and shows a short notice instead of opening a
+//!   dead setup wizard. Built client files on disk are never
+//!   modified; `sw.js` is served with its `index.html` precache
+//!   revision rewritten so existing installs pick the injection
+//!   up. If a future client renames the button labels, nothing
+//!   matches and behaviour reverts to the plain honest errors —
+//!   no rebuild needed at upgrade time.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
 //!   `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
 //!   for `application/encrypted-file` uploads — upstream's
@@ -111,6 +124,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(handlers::health))
         .route("/info", get(handlers::info))
         .route("/relay", get(handlers::relay_info))
+        .route("/relay-notice.js", get(handlers::relay_notice_js))
         .route("/api-keys", get(handlers::list_api_keys))
         .route("/admin/owner-created", get(handlers::owner_created))
         .route("/admin/owner-created/", get(handlers::owner_created))
@@ -235,6 +249,19 @@ async fn method_not_allowed_handler() -> (StatusCode, Json<serde_json::Value>) {
 ///   the upstream SPA fallback: static files, and any other path
 ///   returns `index.html` so the React router can handle deep
 ///   links (`/login`, `/budget/<id>`).
+/// * M2.9: two responses are transformed at serve time (the files
+///   on disk are never modified). `index.html` — for `/`,
+///   `/index.html` and SPA deep links — gets
+///   `<script src="/relay-notice.js" defer></script>` inserted
+///   before `</head>` (external same-origin file: the relay CSP
+///   allows `script-src 'self'`, blocks inline), and `sw.js` gets
+///   its `index.html` precache revision rewritten so existing
+///   installs refetch the injected index instead of serving the
+///   original from the service-worker precache forever. Both are
+///   served `no-cache`. Both transforms are deterministic and
+///   no-op when their pattern is absent (a future client with a
+///   different `index.html`/`sw.js` shape simply gets served
+///   as-is — fail-safe, no per-upgrade rework).
 async fn fallback_handler(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
@@ -261,13 +288,70 @@ async fn fallback_handler(
             | "health"
     );
     if is_api || (req.method() != Method::GET && req.method() != Method::HEAD) {
+        // M2.9: OpenID gets a descriptive reason. Loot-core's
+        // `post()` propagates the JSON `reason` verbatim and the
+        // OpenID error mapper interpolates it, so the UI shows
+        // "(ref: openid-not-built-into-this-relay)" instead of
+        // "(ref: not-found)". Never HTTP 500 here — the client
+        // forces that reason to "internal". (Bank sync swallows
+        // the reason in its error mapper, so it keeps `not-found`
+        // and is covered by the notice script instead.)
+        let reason = if first_segment == "openid" {
+            "openid-not-built-into-this-relay"
+        } else {
+            "not-found"
+        };
         return (
             StatusCode::NOT_FOUND,
-            Json(json!({"status": "error", "reason": "not-found"})),
+            Json(json!({"status": "error", "reason": reason})),
         )
             .into_response();
     }
     let web_dir = state.config.web_dir.clone();
+    // M2.9 serve-time transforms. Only the two fixed filenames
+    // are ever read here; everything else delegates to ServeDir
+    // (which handles path traversal safely) exactly as before.
+    if path == "/sw.js" {
+        if let Ok(sw) = tokio::fs::read_to_string(web_dir.join("sw.js")).await {
+            return (
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        "application/javascript; charset=utf-8",
+                    ),
+                    (header::CACHE_CONTROL, "no-cache"),
+                ],
+                rewrite_sw_index_revision(&sw),
+            )
+                .into_response();
+        }
+        // No sw.js on disk: fall through to ServeDir behaviour.
+    } else {
+        // Serve the injected index for `/`, `/index.html` and any
+        // path that is not an existing static file (SPA deep
+        // links). Existing files (hashed bundles, icons, …) are
+        // served untouched by ServeDir below.
+        let is_existing_file = path != "/"
+            && path != "/index.html"
+            && web_dir
+                .join(path.trim_start_matches('/'))
+                .is_file();
+        if !is_existing_file {
+            if let Ok(index) =
+                tokio::fs::read_to_string(web_dir.join("index.html")).await
+            {
+                return (
+                    [
+                        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                        (header::CACHE_CONTROL, "no-cache"),
+                    ],
+                    inject_notice_script(&index),
+                )
+                    .into_response();
+            }
+            // No index.html on disk: fall through to ServeDir.
+        }
+    }
     let svc = ServeDir::new(web_dir.clone())
         .fallback(ServeFile::new(web_dir.join("index.html")));
     match svc.oneshot(req).await {
@@ -277,5 +361,103 @@ async fn fallback_handler(
             Json(json!({"status": "error", "reason": "not-found"})),
         )
             .into_response(),
+    }
+}
+
+/// M2.9: insert the notice-script tag before `</head>`. No-op if
+/// the tag is already present or there is no `</head>` (a future
+/// client shape we don't recognise is served exactly as built).
+fn inject_notice_script(index_html: &str) -> String {
+    const TAG: &str = "<script src=\"/relay-notice.js\" defer></script>";
+    if index_html.contains("/relay-notice.js") {
+        return index_html.to_string();
+    }
+    match index_html.find("</head>") {
+        Some(pos) => {
+            let mut out = String::with_capacity(index_html.len() + TAG.len());
+            out.push_str(&index_html[..pos]);
+            out.push_str(TAG);
+            out.push_str(&index_html[pos..]);
+            out
+        }
+        None => index_html.to_string(),
+    }
+}
+
+/// M2.9: append a relay suffix to the `index.html` precache
+/// revision inside Workbox's `sw.js`
+/// (`{url:"index.html",revision:"4f4d…"}` →
+/// `revision:"4f4d…-relay1"`), so existing installs treat the
+/// precached index as changed and refetch it — through the relay,
+/// so injected. Deterministic; no-op if the pattern is absent
+/// (e.g. `revision:null`, a different precache format) or the
+/// suffix is already there. In the no-op case existing installs
+/// simply pick the injection up at the next client upgrade, when
+/// `sw.js` changes naturally.
+fn rewrite_sw_index_revision(sw_js: &str) -> String {
+    const NEEDLE: &str = "index.html\",revision:\"";
+    const SUFFIX: &str = "-relay1";
+    let Some(start) = sw_js.find(NEEDLE) else {
+        return sw_js.to_string();
+    };
+    let rev_start = start + NEEDLE.len();
+    let Some(rev_len) = sw_js[rev_start..].find('"') else {
+        return sw_js.to_string();
+    };
+    let rev_end = rev_start + rev_len;
+    if sw_js[rev_start..rev_end].ends_with(SUFFIX) {
+        return sw_js.to_string();
+    }
+    let mut out = String::with_capacity(sw_js.len() + SUFFIX.len());
+    out.push_str(&sw_js[..rev_end]);
+    out.push_str(SUFFIX);
+    out.push_str(&sw_js[rev_end..]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inject_notice_script, rewrite_sw_index_revision};
+
+    #[test]
+    fn injects_notice_script_before_head_close() {
+        let html = "<html><head><title>Actual</title></head><body></body></html>";
+        let out = inject_notice_script(html);
+        assert!(out.contains(
+            "<script src=\"/relay-notice.js\" defer></script></head>"
+        ));
+        // Idempotent: a second pass changes nothing.
+        assert_eq!(inject_notice_script(&out), out);
+    }
+
+    #[test]
+    fn injection_noops_without_head_close() {
+        let html = "<html><body>no head here</body></html>";
+        assert_eq!(inject_notice_script(html), html);
+    }
+
+    #[test]
+    fn rewrites_sw_index_revision() {
+        let sw = "precacheAndRoute([{url:\"manifest.webmanifest\",revision:\"48f0\"},\
+                  {url:\"index.html\",revision:\"4f4d77de\"},\
+                  {url:\"favicon.ico\",revision:\"105b\"}])";
+        let out = rewrite_sw_index_revision(sw);
+        assert!(out.contains("index.html\",revision:\"4f4d77de-relay1\""));
+        // Other revisions untouched, and idempotent.
+        assert!(out.contains("manifest.webmanifest\",revision:\"48f0\""));
+        assert!(out.contains("favicon.ico\",revision:\"105b\""));
+        assert_eq!(rewrite_sw_index_revision(&out), out);
+    }
+
+    #[test]
+    fn sw_rewrite_noops_when_pattern_absent() {
+        // revision:null form and no precache entry at all.
+        let sw_null = "{url:\"index.html\",revision:null}";
+        assert_eq!(rewrite_sw_index_revision(sw_null), sw_null);
+        let sw_none = "self.addEventListener('fetch', () => {})";
+        assert_eq!(rewrite_sw_index_revision(sw_none), sw_none);
+        // Unterminated revision string: leave it alone.
+        let sw_broken = "{url:\"index.html\",revision:\"abc}";
+        assert_eq!(rewrite_sw_index_revision(sw_broken), sw_broken);
     }
 }

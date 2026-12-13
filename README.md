@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.8 (M2.8 relay UI: API-keys stub + /relay page)
+# actual-relay — M1+M2, v0.1.9 (M2.9 fail-safe UI notice for dead buttons)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -14,10 +14,11 @@ built and packaged, not yet installed; v0.1.4 built and packaged
 2026-12-09, not yet installed; v0.1.5 built and packaged
 2026-12-09, not yet installed; v0.1.6 built and packaged
 2026-12-09, installed 2026-12-10 and confirmed working; v0.1.7
-built and packaged 2026-12-10, not yet installed; v0.1.8 built and
-packaged 2026-12-10, not yet installed — install v0.1.8 instead of
-v0.1.7, it includes all of it); no real budget has been
-pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
+built and packaged 2026-12-10, skipped; v0.1.8 built and
+packaged 2026-12-10, installed 2026-12-12 and confirmed working
+with end-to-end encryption on; v0.1.9 built and packaged
+2026-12-12, not yet installed — install v0.1.9 when convenient,
+it includes all of v0.1.8).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so
@@ -314,6 +315,44 @@ script plus service-worker cache handling and re-verification
 on every Actual upgrade, so it stays the maintainer's call. Bank sync
 and OpenID keep their honest 404 JSON errors.
 
+**M2.9 (2026-12-12, v0.1.9) — fail-safe notice for the dead
+buttons.** the maintainer approved a version of the injection with two
+conditions: nothing to redo at each Actual upgrade, and nothing
+that can break the UI. Design (verified against pinned 26.12.0
+source, addendum in
+`../files/relay-ui-unimplemented-features.md`): (1) `/openid/*`
+404s now carry the descriptive reason
+`openid-not-built-into-this-relay`, which the client
+interpolates into its error message — "(ref:
+openid-not-built-into-this-relay)" instead of "(ref:
+not-found)" (never HTTP 500; the client forces that reason to
+"internal"). Bank sync swallows the reason in its error mapper,
+so it is covered by (2): the relay injects
+`<script src="/relay-notice.js" defer>` into `index.html` **at
+serve time** — the built client files on disk are never
+modified — and serves the script itself. One capture-phase
+delegated click listener matches the five Bank Sync "Set up"
+buttons (exact label, scoped by a provider name in an ancestor),
+the OpenID button (stable `id="start-using"`, label fallback)
+and "Add key"; on a match it stops the click before React sees
+it and shows a small toast ("Bank sync isn't part of this
+relay…") instead of opening the dead setup wizard — no
+credentials typed, no React DOM mutated. `sw.js` is served with
+its `index.html` precache revision rewritten (`-relay1`
+suffix, deterministic, no-op if the pattern is absent) so
+existing installs refetch the injected index instead of serving
+the original from the service-worker precache forever; the
+transformed `index.html`/`sw.js` and the script are served
+`no-cache`. Fail-safe: if a future client renames those labels
+(English matching only) or restructures Settings, nothing
+matches and the buttons behave exactly as before v0.1.9; if the
+labels stay, it keeps working through upgrades untouched. At
+most a label grep when the monthly release check reports a new
+Actual version. Not verified without the live UI: toast
+appearance in themes and the service-worker update flow
+(incl. the one-time "update ready" prompt) on an existing
+install.
+
 ## What M1+M2 does
 
 - `GET /health` — `{"status":"ok", "milestone":"M1+M2", ...}`.
@@ -376,7 +415,14 @@ and OpenID keep their honest 404 JSON errors.
   verified source tarball (see "Web client" below) — with the
   upstream SPA fallback (`app.ts`): any GET that is not a static
   file returns `index.html` so the React router handles deep
-  links (`/login`, `/budget/<id>`). Every response carries
+  links (`/login`, `/budget/<id>`). Since M2.9 the served
+  `index.html` carries an injected `<script
+  src="/relay-notice.js" defer>` (serve-time only; files on disk
+  untouched) and `sw.js` is served with its `index.html`
+  precache revision rewritten, so the client's dead Bank Sync /
+  OpenID / Add-key buttons show a notice instead of opening
+  dead setup wizards — fail-safe if a future client renames
+  those labels (see M2.9 above). Every response carries
   upstream's security headers (COOP `same-origin`, COEP
   `require-corp`, production CSP), which the client needs for its
   `SharedArrayBuffer` SQLite worker — verified in a real browser

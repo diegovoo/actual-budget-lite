@@ -545,7 +545,15 @@ async fn upstream_api_segments_return_json_404_never_html() {
         );
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(body["status"], "error", "GET {uri}");
-        assert_eq!(body["reason"], "not-found", "GET {uri}");
+        // M2.9: /openid/* carries the descriptive reason the
+        // client interpolates into its error message; every other
+        // unimplemented segment keeps plain `not-found`.
+        let expected_reason = if uri.starts_with("/openid") {
+            "openid-not-built-into-this-relay"
+        } else {
+            "not-found"
+        };
+        assert_eq!(body["reason"], expected_reason, "GET {uri}");
     }
 }
 
@@ -1021,13 +1029,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.8");
+    assert_eq!(body["relayVersion"], "0.1.9");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.8");
+    assert_eq!(body["version"], "0.1.9");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1604,10 +1612,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.8");
+    assert_eq!(body["relayVersion"], "0.1.9");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.8");
+    assert_eq!(body["version"], "0.1.9");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.
@@ -1747,4 +1755,214 @@ async fn audit_fixes_v0_1_4() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["details"], "fileId-required");
+}
+
+/// Like `test_app`, but with a caller-supplied web directory —
+/// for the M2.9 serve-time transform no-op cases, which need a
+/// synthetic `index.html`/`sw.js` instead of the pinned client.
+fn test_app_with_web_dir(web_dir: PathBuf) -> TestService {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = std::env::temp_dir().join(format!(
+        "actual-relay-api-test-{}-{n}-{nanos}",
+        std::process::id()
+    ));
+    let config = Config {
+        data_dir: base.clone(),
+        server_files_dir: base.join("server-files"),
+        user_files_dir: base.join("user-files"),
+        web_dir,
+        host: "127.0.0.1".to_string(),
+        port: 5006,
+    };
+    let state = AppState::new(config).unwrap();
+    build_service(state)
+}
+
+/// GET `uri`, returning (status, headers, body text).
+async fn call_get_headers(
+    app: &TestService,
+    uri: &str,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, headers, String::from_utf8_lossy(&bytes).to_string())
+}
+
+#[tokio::test]
+async fn relay_notice_injection_and_openid_reason() {
+    // M2.9 (v0.1.9): fail-safe notice for the client's dead Bank
+    // Sync / OpenID / Add-key buttons. (1) /openid/* 404s carry
+    // the descriptive reason the client shows verbatim. (2) The
+    // relay injects /relay-notice.js into index.html at serve
+    // time (files on disk untouched) and rewrites the index.html
+    // precache revision in sw.js so existing installs refetch it.
+    let app = test_app();
+
+    // OpenID enable/config/disable: 404 JSON, descriptive reason,
+    // never 500 (the client forces that reason to "internal").
+    for uri in ["/openid/enable", "/openid/config", "/openid/disable"] {
+        let (status, body) = call(
+            &app,
+            json_req("POST", uri, serde_json::json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}: {body}");
+        assert_eq!(body["status"], "error", "POST {uri}");
+        assert_eq!(
+            body["reason"], "openid-not-built-into-this-relay",
+            "POST {uri}"
+        );
+    }
+    // Bank-sync segments keep the plain honest reason (their
+    // error mapper swallows it; the notice script covers them).
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/secret", serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["reason"], "not-found");
+
+    // index.html injection on /, /index.html and SPA deep links.
+    for uri in ["/", "/index.html", "/login", "/budget/some-id"] {
+        let (status, headers, text) = call_get_headers(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}");
+        assert!(
+            text.contains("<title>Actual</title>"),
+            "GET {uri} must serve the real client"
+        );
+        assert!(
+            text.contains(
+                "<script src=\"/relay-notice.js\" defer></script></head>"
+            ),
+            "GET {uri} must carry the injected notice script"
+        );
+        assert_eq!(
+            headers.get("cache-control").unwrap(),
+            "no-cache",
+            "GET {uri} cache-control"
+        );
+        assert!(
+            headers
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("text/html"),
+            "GET {uri} content-type"
+        );
+    }
+    // The file on disk is NOT modified by serving it.
+    let on_disk = std::fs::read_to_string("web/index.html").unwrap();
+    assert!(
+        !on_disk.contains("relay-notice"),
+        "web/index.html on disk must stay untouched"
+    );
+
+    // The notice script itself: served by the relay, JS content
+    // type, no-cache, matches the dead buttons by label/id.
+    let (status, headers, text) = call_get_headers(&app, "/relay-notice.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("javascript"),
+        "relay-notice.js content-type"
+    );
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    for needle in [
+        "start-using",
+        "Start using OpenID",
+        "Set up",
+        "Add key",
+        "GoCardless",
+        "Enable Banking",
+        "isn't part of this relay",
+        "aren't part of this relay",
+    ] {
+        assert!(text.contains(needle), "notice script must contain {needle:?}");
+    }
+
+    // sw.js: index.html precache revision rewritten with the
+    // relay suffix, other revisions untouched, no-cache.
+    let (status, headers, text) = call_get_headers(&app, "/sw.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    assert!(
+        headers
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("javascript"),
+        "sw.js content-type"
+    );
+    let on_disk_sw = std::fs::read_to_string("web/sw.js").unwrap();
+    assert!(
+        !on_disk_sw.contains("-relay1"),
+        "web/sw.js on disk must stay untouched"
+    );
+    assert!(
+        text.contains("-relay1\""),
+        "served sw.js must carry the rewritten revision"
+    );
+    // Exactly one revision rewritten: served length is the disk
+    // length plus the 7-byte suffix.
+    assert_eq!(text.len(), on_disk_sw.len() + "-relay1".len());
+
+    // Existing static files are served untouched (no injection,
+    // no forced no-cache): the favicon is a real file in web/.
+    let (status, _headers, _text) = call_get_headers(&app, "/favicon.ico").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn relay_notice_transforms_noop_on_unrecognised_client() {
+    // M2.9 fail-safe: a future client whose index.html has no
+    // </head> and whose sw.js has no index.html precache revision
+    // is served exactly as built — the transforms no-op rather
+    // than corrupting anything.
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let web_dir = std::env::temp_dir().join(format!(
+        "actual-relay-web-test-{}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&web_dir).unwrap();
+    let index = "<html><body>future client, no head close</body></html>";
+    let sw = "self.addEventListener('fetch',function(){});";
+    std::fs::write(web_dir.join("index.html"), index).unwrap();
+    std::fs::write(web_dir.join("sw.js"), sw).unwrap();
+    let app = test_app_with_web_dir(web_dir.clone());
+
+    let (status, _headers, text) = call_get_headers(&app, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text, index, "unrecognised index.html served as-is");
+
+    let (status, _headers, text) = call_get_headers(&app, "/sw.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text, sw, "unrecognised sw.js served as-is");
+
+    // revision:null precache form also no-ops.
+    let sw_null = "{url:\"index.html\",revision:null}";
+    std::fs::write(web_dir.join("sw.js"), sw_null).unwrap();
+    let (status, _headers, text) = call_get_headers(&app, "/sw.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text, sw_null);
+
+    let _ = std::fs::remove_dir_all(&web_dir);
 }
