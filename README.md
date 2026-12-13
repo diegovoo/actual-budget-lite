@@ -7,6 +7,23 @@
 > For the official server, use
 > [actualbudget/actual](https://github.com/actualbudget/actual).
 
+## Why this exists
+
+This started as a practical problem. Actual Budget was running on
+a home server that isn't on 24/7, so sync was simply unavailable
+whenever that machine was off. The obvious fix — move it to a
+Raspberry Pi Zero W that just stays on all the time — doesn't work
+with the full server: the Pi Zero W is ARMv6 with 512 MB of RAM,
+modern Node has no ARMv6 build, and Docker isn't an option on it
+either.
+
+It also turned out most of the full server wasn't needed: no bank
+sync, and none of the other extra functions the full build has.
+So just the sync server was rewritten in Rust, stripped down to
+what actually gets used — light enough to run on the Pi Zero W
+and never lag. This is the thing that now runs daily for a real
+budget.
+
 A stripped-down, lightweight sync server for
 [Actual Budget](https://actualbudget.org/), written in Rust, for
 hardware that can't run the full Actual server. It replaces *only*
