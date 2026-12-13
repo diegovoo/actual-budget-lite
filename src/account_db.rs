@@ -156,6 +156,19 @@ impl AccountDb {
         Ok(())
     }
 
+    /// Delete ALL sessions. Called on a password change, matching
+    /// upstream (`accounts/password.js`: `changePassword` runs
+    /// `DELETE FROM sessions WHERE auth_method = 'password'` in the
+    /// same transaction as the password update). The relay has no
+    /// OpenID and no API keys, so every session is a password
+    /// session and plain `DELETE FROM sessions` is exactly
+    /// equivalent. The caller's own token dies too — the client
+    /// must log in again after a password change.
+    pub fn delete_all_sessions(&self) -> Result<(), rusqlite::Error> {
+        self.conn.execute("DELETE FROM sessions", [])?;
+        Ok(())
+    }
+
     // -- files --------------------------------------------------------
 
     pub fn get_file(&self, id: &str) -> Result<Option<BudgetFile>, rusqlite::Error> {

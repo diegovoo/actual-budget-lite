@@ -15,14 +15,26 @@
 #
 # Run by the systemd timer (actual-relay-backup.timer, daily 03:00),
 # or by hand:  sudo /opt/actual-relay/backup.sh
-# Restore: stop the relay, delete stale WAL sidecars, unpack a backup
-# over /data, fix ownership, start it.
+# Restore: stop the relay, delete stale WAL sidecars, VERIFY the
+# archive's checksum, unpack a backup over /data, fix ownership,
+# start it.
 #   sudo systemctl stop actual-relay
 #   sudo rm -f /data/server-files/*.sqlite-wal /data/server-files/*.sqlite-shm \
 #              /data/user-files/*.sqlite-wal /data/user-files/*.sqlite-shm
+#   cd /data/backups && sudo sha256sum -c actual-relay-<stamp>.tar.gz.sha256
 #   sudo tar -xzf /data/backups/actual-relay-<stamp>.tar.gz -C /data
 #   sudo chown -R actual:actual /data
 #   sudo systemctl start actual-relay
+# The checksum check is NOT optional: it is the only thing that
+# catches a silently bit-rotted archive BEFORE you extract it.
+# A truncated archive fails loudly at extract time (gzip CRC), but
+# a bit-rotted one passes `tar -tzf` and is only discovered
+# mid-restore — exactly when the good backups may already have
+# aged out. If `sha256sum -c` reports a mismatch, DO NOT restore
+# from that archive; use the next-newest backup instead. (Each
+# backup is independent, so one bad archive does not poison the
+# others.) Every archive has a matching .sha256 file, written by
+# this script right after the tarball (v0.1.6, round-3 audit §2).
 # The WAL deletion is ESSENTIAL, not optional: if the relay was not
 # shut down cleanly (crash, power cut — exactly when you most need a
 # restore), a stale account.sqlite-wal survives and SQLite replays it
@@ -39,8 +51,8 @@
 # entries are relative `server-files/...` and `user-files/...` —
 # extract with `-C /data`, NOT `-C /`, which would wrongly create
 # `/server-files/...` and `/user-files/...` at the filesystem root.
-# Verify the archive first: `tar -tzf
-# /data/backups/actual-relay-<stamp>.tar.gz`.)
+# Verify the archive with `sha256sum -c
+# /data/backups/actual-relay-<stamp>.tar.gz.sha256` — see above.)
 # Backups live on the same SD card, so they protect against
 # accidental deletion/corruption — not against the card itself
 # dying. Copy /data/backups off the Pi (laptop, NAS) for real safety.
@@ -93,8 +105,20 @@ done
 ARCHIVE="$BACKUP_DIR/actual-relay-$STAMP.tar.gz"
 tar -czf "$ARCHIVE" -C "$WORK" .
 chmod 0600 "$ARCHIVE"
+# Integrity: one checksum file per archive (v0.1.6, round-3 audit
+# §2). Written in the same directory so the restore procedure can
+# verify the archive before extracting it — a bit-rotted archive
+# passes `tar -tzf` and is otherwise only found mid-restore.
+# sha256sum is coreutils, present on Raspberry Pi OS.
+(cd "$BACKUP_DIR" && sha256sum "$(basename "$ARCHIVE")" > "$ARCHIVE.sha256")
+chmod 0600 "$ARCHIVE.sha256"
 echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
+echo "checksum written: $ARCHIVE.sha256"
 
-# Keep only the newest 7 backups.
-ls -t "$BACKUP_DIR"/actual-relay-*.tar.gz | tail -n +8 | xargs -r rm -f
-echo "backups kept: $(ls "$BACKUP_DIR" | wc -l)"
+# Keep only the newest 7 backups — each archive together with its
+# .sha256 file, so a pruned archive never leaves a stray checksum
+# (or vice versa).
+for old in $(ls -t "$BACKUP_DIR"/actual-relay-*.tar.gz | tail -n +8); do
+    rm -f "$old" "$old.sha256"
+done
+echo "backups kept: $(ls "$BACKUP_DIR"/actual-relay-*.tar.gz 2>/dev/null | wc -l)"

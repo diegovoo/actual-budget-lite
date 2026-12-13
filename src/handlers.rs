@@ -587,6 +587,19 @@ pub async fn change_password(
         .unwrap()
         .set_password_hash(&new_hash)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    // M2.6 (round-3 audit §1): a password change revokes ALL
+    // sessions, including the caller's own token — matching upstream
+    // (`accounts/password.js` deletes every password session in the
+    // same transaction as the password update). Without this, a
+    // stolen token would keep working forever even after the
+    // password was changed because it leaked. The client must log
+    // in again after a password change.
+    state
+        .db
+        .lock()
+        .unwrap()
+        .delete_all_sessions()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(Json(json!({ "status": "ok", "data": {} })))
 }
 

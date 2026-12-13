@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.5 (M2.5 round-2 audit fixes)
+# actual-relay — M1+M2, v0.1.6 (M2.6 round-3 audit fixes)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -12,6 +12,7 @@ running on the maintainer's real Pi Zero W since 2026-12-08 (health check
 installed 2026-12-09 and confirmed working in Actuali, v0.1.3
 built and packaged, not yet installed; v0.1.4 built and packaged
 2026-12-09, not yet installed; v0.1.5 built and packaged
+2026-12-09, not yet installed; v0.1.6 built and packaged
 2026-12-09, not yet installed); no real budget has been
 pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
 
@@ -181,6 +182,45 @@ logic is host-tested by `../e2e/install-rollback-test.sh`
 (fresh install, version mismatch, relay never comes up).
 `/data` and the password are still never touched by install.
 
+**M2.6 (2026-12-09, v0.1.6) — round-3 audit fixes.** The round-3
+audit (`../files/relay-usage-audit-round3.md`, production-readiness:
+recover from backups, survive power cuts and bad upgrades, stay
+secure, keep encryption working) found one gap that changes the
+production-readiness call, plus backup-process and hygiene items:
+(1) **Change-password now invalidates ALL sessions.** The relay
+only updated the password hash, so every existing session token
+stayed valid forever — if the maintainer changed his password because he
+suspected it leaked, a stolen token would keep working
+indefinitely, and there was no "revoke all" anywhere else.
+Upstream deletes every password session in the same transaction
+as the password update (`accounts/password.js`), including the
+caller's own, so the relay now does the same
+(`delete_all_sessions()` in `account_db.rs`, called after
+`set_password_hash` succeeds). The client must log in again
+after a password change — the official clients already expect
+this. Tested: login twice, change password with token 1, both
+tokens 401 afterwards, re-login works. (2) **Backup integrity:**
+every archive now has a matching `.sha256` file, written by
+`backup.sh` and pruned with the archive; the restore procedure
+verifies it (`sha256sum -c` before extracting) and refuses to
+restore on a mismatch. The restore drill now checks that the
+good checksum passes and a tampered copy fails. (3) **Restore
+drill wired into the release flow:** `e2e/e2e.py` now runs
+`restore-drill.py` as its final step (host only), so a future
+`backup.sh` change that breaks the restore fails the release
+instead of being found mid-restore on the Pi. (4) `build.sh`
+assembles `dist.new/` and swaps it in on success instead of
+`rm -rf dist` first, so a failed build leaves the last good
+package untouched. (5) Docs: 20 MB export cap (re-import an
+over-20 MB export via a `backup.sh` restore, not via upload)
+and expected sync-log growth (~266 bytes/envelope, ~2 MB/year
+at 20 edits/day; messages are never pruned, matching upstream).
+Deliberately NOT done in v0.1.6, per the audit: WatchdogSec /
+sd_notify (harmful without sd_notify integration), message-log
+pruning (breaks clients with an old `since`), non-JSON
+plain-text errors (round-1, deliberately unfixed),
+`X-Forwarded-For` rate-limit changes (needs the real Pi).
+
 ## What M1+M2 does
 
 - `GET /health` — `{"status":"ok", "milestone":"M1+M2", ...}`.
@@ -189,7 +229,9 @@ logic is host-tested by `../e2e/install-rollback-test.sh`
   password setup), `POST /account/login` →
   `{"status":"ok","data":{"token":"<uuid>"}}`,
   `GET /account/validate`, `POST /account/logout`,
-  `POST /account/change-password` (current password always required),
+  `POST /account/change-password` (current password always required;
+  since M2.6 a password change revokes ALL sessions, including the
+  caller's own — matching upstream — so the client must log in again),
   plus (M2.1) `GET /account/get-user` (same object as validate),
   `GET /account/login-methods`, `GET`/`POST /account/server-prefs`,
   plus (M2.2) `GET /info`, `GET /admin/owner-created/`. Since
@@ -595,6 +637,30 @@ regression-tested by `e2e/restore-drill.py`). Also export
 from the app (Settings → Export Data) on a schedule — that export
 is the only artifact that survives losing both server and
 encryption password.
+
+**Backup integrity (v0.1.6, round-3 audit §2).** Every backup
+archive now has a matching `.sha256` file, written by `backup.sh`
+right after the tarball and pruned with it. Before restoring,
+verify it — `cd /data/backups && sha256sum -c
+actual-relay-<stamp>.tar.gz.sha256` — and refuse to restore on a
+mismatch; use the next-newest backup instead. A truncated archive
+fails loudly at extract time, but a silently bit-rotted one passes
+`tar -tzf` and would otherwise only be found mid-restore.
+
+**Export / import and the 20 MB cap (round-3 audit §5).** The
+relay's 20 MB upload cap matches upstream's default exactly, so
+an exported budget zip over 20 MB cannot be re-imported through
+the relay's upload — that is upstream behaviour, not a relay bug.
+If your exported zip is over 20 MB, re-import it via a
+`backup.sh` restore instead, which has no size limit.
+
+**Sync log growth (round-3 audit §6, measured).** Sync messages
+are never pruned — upstream does not prune them either, and
+pruning would break any client whose `since` predates the prune
+point. Measured: ~266 bytes stored per envelope, so at 20 edits
+a day the log grows ~2 MB/year (at 100 edits a day, ~10
+MB/year). A non-issue for a decade on any SD card; a reset
+(`reset-user-file`) vacuums the log for a file.
 
 ## Next step (M3 — needs the maintainer's explicit go-ahead)
 

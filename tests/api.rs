@@ -608,6 +608,68 @@ async fn change_password_flow() {
 }
 
 #[tokio::test]
+async fn change_password_invalidates_all_sessions() {
+    // M2.6 (round-3 audit §1): a password change revokes ALL
+    // sessions, including the caller's own — matching upstream
+    // (`accounts/password.js`). A leaked token must not survive a
+    // password change made because it leaked.
+    let app = test_app();
+    let token1 = bootstrap_and_login(&app).await;
+    // Second concurrent session.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/login", serde_json::json!({"password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token2 = body["data"]["token"].as_str().unwrap().to_string();
+    assert_ne!(token1, token2, "two logins must yield distinct tokens");
+
+    // Both tokens work before the change.
+    let (status, _) = call(&app, authed_req("GET", "/account/validate", &token1)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, authed_req("GET", "/account/validate", &token2)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Change the password with token 1.
+    let (status, body) = call(
+        &app,
+        json_req(
+            "POST",
+            "/account/change-password",
+            serde_json::json!({
+                "token": token1,
+                "password": "a brand new password",
+                "currentPassword": PASSWORD,
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Both tokens are dead afterwards — including the caller's own.
+    let (status, body) = call(&app, authed_req("GET", "/account/validate", &token1)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let (status, body) = call(&app, authed_req("GET", "/account/validate", &token2)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // Re-login with the new password works and yields a live token.
+    let (status, body) = call(
+        &app,
+        json_req(
+            "POST",
+            "/account/login",
+            serde_json::json!({"password": "a brand new password"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token3 = body["data"]["token"].as_str().unwrap().to_string();
+    let (status, _) = call(&app, authed_req("GET", "/account/validate", &token3)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn get_user_login_methods_and_server_prefs_m2_1() {
     // M2.1: the iPhone app calls GET /account/get-user. Before the
     // fix it fell through to the SPA fallback and returned 200
@@ -771,13 +833,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.5");
+    assert_eq!(body["relayVersion"], "0.1.6");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.5");
+    assert_eq!(body["version"], "0.1.6");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1354,10 +1416,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.5");
+    assert_eq!(body["relayVersion"], "0.1.6");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.5");
+    assert_eq!(body["version"], "0.1.6");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.

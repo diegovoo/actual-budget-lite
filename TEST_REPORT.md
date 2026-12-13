@@ -1,6 +1,78 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.6 addendum (2026-12-09, v0.1.6) — round-3 audit fixes
+
+**Diagnosis:** the round-3 usage audit
+(`../files/relay-usage-audit-round3.md`, production-readiness:
+recover from backups, survive power cuts and bad upgrades, stay
+secure, keep encryption working) ranked one finding as needed
+before production-ready: (1) §1 — `change_password` only
+updated the password hash; every existing session token stayed
+valid forever, so a password changed because it leaked did not
+lock out a stolen token, and there was no "revoke all" anywhere
+else. Upstream deletes every password session in the same
+transaction as the password update
+(`accounts/password.js:156-193`), including the caller's own.
+(2) §2 — backups had no integrity check: a silently bit-rotted
+archive passes `tar -tzf` and is only discovered mid-restore.
+(3) §3 — the restore drill existed but nothing ran it, so a
+`backup.sh` change could silently break the restore again.
+(4) §4 — `build.sh` did `rm -rf dist` before re-assembly, so a
+failed build left no package on the build machine. (5)/(6) —
+the 20 MB export cap consequence and the expected sync-log
+growth were undocumented.
+
+**Fix:** (1) new `delete_all_sessions()` in `src/account_db.rs`
+(`DELETE FROM sessions` — the relay has no OpenID and no API
+keys, so every session is a password session, exactly
+equivalent to upstream's `DELETE … WHERE auth_method =
+'password'`), called in `change_password` after
+`set_password_hash` succeeds; the caller's own token dies too,
+and the client must log in again (the official clients already
+expect this). (2) `backup.sh` writes `sha256sum "$ARCHIVE" >
+"$ARCHIVE.sha256"` right after the tarball, prunes `.sha256`
+files alongside their archives in the newest-7 retention step,
+and the restore procedure now verifies with `sha256sum -c`
+before extracting and refuses to restore on a mismatch; the
+restore drill checks that the good checksum passes and a
+tampered copy fails. (3) `e2e/e2e.py` now runs
+`restore-drill.py` as its final step (host only — the drill
+runs the x86_64 binary, so it is skipped under QEMU). (4)
+`build.sh` assembles `dist.new/` and swaps it in on success
+(`mv dist dist.old; mv dist.new dist; rm -rf dist.old`), so a
+failed build leaves the last good `dist/` untouched. (5)/(6)
+README paragraphs on the 20 MB export cap (re-import an
+over-20 MB export via a `backup.sh` restore, not via upload)
+and sync-log growth (~266 bytes/envelope, ~2 MB/year at 20
+edits/day; messages are never pruned, matching upstream).
+Deliberately NOT done, per the audit: WatchdogSec / sd_notify
+(harmful without sd_notify integration), message-log pruning
+(breaks clients with an old `since`), non-JSON plain-text
+errors (round-1, deliberately unfixed), `X-Forwarded-For`
+rate-limit changes (needs the real Pi).
+
+**Tests:** `cargo test --release` **44/44 PASS** (17 unit + 19
+API + 8 sync; new test `change_password_invalidates_all_sessions`
+— login twice, change password with token 1, both tokens 401
+afterwards, re-login works; the four hardcoded `0.1.5` version
+assertions in `tests/api.rs` were updated to `0.1.6` with the
+bump — no behaviour change). `cargo clippy --release
+--all-targets`: **0 warnings**. Host E2E (`e2e/e2e.py`, now
+including the restore drill as its final step): **all checks
+passed**. Restore drill (`e2e/restore-drill.py`): **23/23 checks
+passed** (was 19/19 — four new checks: `.sha256` written,
+`sha256sum -c` passes for the untouched archive and fails for a
+tampered copy, checksum verified before extract). Live check
+against the host binary on port 5007 (temp data dir, test
+budget only): `/health` version `0.1.6`, change-password
+session-invalidation verified live (two tokens, both 401 after
+the change, re-login works), backup `.sha256` written and
+verified. QEMU E2E was **not** re-run for M2.6 (ARM binary
+rebuilt the same way as before). Nothing was touched on the
+live Pi or any real budget; the final budget was never used in
+any test.
 
 ## M2.5 addendum (2026-12-09, v0.1.5) — round-2 audit fixes
 
@@ -756,8 +828,10 @@ not run under systemd on a real Pi yet.
   "My Finances" budget created in the browser test were used, as
   required. No real budget data touched, no home-server access.
 - **Restore from a backup on a fresh Pi** — the backup archive
-  was verified to contain the right files and open cleanly, but a
-  full restore-then-sync drill has not been run.
+  was verified to contain the right files and open cleanly, and a
+  full restore-then-sync drill has now been run on the host
+  (`e2e/restore-drill.py`, wired into `e2e/e2e.py` since v0.1.6),
+  but a restore on a fresh Pi itself has not been run.
 
 ## 9. History note (M0 merge, 2026-12-08)
 

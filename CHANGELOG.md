@@ -4,6 +4,42 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.6 — 2026-12-09 — round-3 audit fixes (production-readiness)
+
+- Change-password now invalidates ALL sessions (round-3 audit
+  §1, security, upstream deviation): `change_password` only
+  updated the password hash, so every existing session token
+  stayed valid forever — a password changed because it leaked
+  did not lock out a stolen token. Upstream deletes every
+  password session in the same transaction as the password
+  update, including the caller's own, so the relay now does the
+  same (`delete_all_sessions()` in `account_db.rs`, called
+  after `set_password_hash` succeeds). The client must log in
+  again after a password change. New API test: login twice,
+  change password with token 1, both tokens 401 afterwards,
+  re-login works.
+- Backup integrity (round-3 audit §2): `backup.sh` writes a
+  `.sha256` file next to every archive and prunes it with the
+  archive; the restore procedure verifies with `sha256sum -c`
+  before extracting and refuses to restore on a mismatch. The
+  restore drill checks that the good checksum passes and a
+  tampered copy fails.
+- Restore drill wired into the release flow (round-3 audit §3):
+  `e2e/e2e.py` now runs `restore-drill.py` as its final step
+  (host only), so a future `backup.sh` change that breaks the
+  restore fails the release instead of being found mid-restore.
+- `build.sh` assembles `dist.new/` and swaps it in on success
+  (round-3 audit §4) instead of `rm -rf dist` first, so a
+  failed build leaves the last good package untouched.
+- Docs (round-3 audit §5, §6): 20 MB export cap (re-import an
+  over-20 MB export via a `backup.sh` restore, not via upload)
+  and expected sync-log growth (~266 bytes/envelope, ~2 MB/year
+  at 20 edits/day; messages are never pruned, matching
+  upstream).
+- Deliberately NOT done, per the audit: WatchdogSec /
+  sd_notify, message-log pruning, non-JSON plain-text errors,
+  `X-Forwarded-For` rate-limit changes (needs the real Pi).
+
 ## 0.1.5 — 2026-12-09 — round-2 audit fixes (procedures, no Rust changes)
 
 - Restore procedure fixed (round-2 audit §7, MEDIUM): after an

@@ -32,16 +32,23 @@ if [ "$(printf 'GLIBC_2.31\n%s\n' "$MAX_GLIBC" | sort -V | tail -n 1)" != "GLIBC
   exit 1
 fi
 echo "max glibc needed: $MAX_GLIBC (pin 2.31 OK)"
-rm -rf dist
-mkdir -p dist/web
-cp "$BIN" dist/actual-relay
+# M2.6 (round-3 audit §4): assemble into dist.new/ and swap it in
+# on success, instead of `rm -rf dist` first. If the build fails
+# after the old `rm`, the previous package was gone from the build
+# machine; now a failed build leaves the last good dist/ untouched.
+rm -rf dist.new dist.old
+mkdir -p dist.new/web
+cp "$BIN" dist.new/actual-relay
 # VERSION file: install.sh compares it with /health after install
 # and rolls back on a mismatch (v0.1.5, round-2 audit §10).
-grep '^version' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/' > dist/VERSION
-cp install.sh actual-relay.service actual-relay-backup.service actual-relay-backup.timer backup.sh dist/
-cp -r web/. dist/web/
-chmod +x dist/actual-relay dist/install.sh dist/backup.sh
-(cd dist && sha256sum actual-relay > SHA256SUMS)
+grep '^version' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/' > dist.new/VERSION
+cp install.sh actual-relay.service actual-relay-backup.service actual-relay-backup.timer backup.sh dist.new/
+cp -r web/. dist.new/web/
+chmod +x dist.new/actual-relay dist.new/install.sh dist.new/backup.sh
+(cd dist.new && sha256sum actual-relay > SHA256SUMS)
+mv dist dist.old 2>/dev/null || true
+mv dist.new dist
+rm -rf dist.old
 echo "dist/ package:"
 ls -l dist dist/web | head -30
 cat dist/SHA256SUMS
