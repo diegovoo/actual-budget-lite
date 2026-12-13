@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.6 (M2.6 round-3 audit fixes)
+# actual-relay — M1+M2, v0.1.7 (M2.7 round-4 audit fixes)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -13,7 +13,8 @@ installed 2026-12-09 and confirmed working in Actuali, v0.1.3
 built and packaged, not yet installed; v0.1.4 built and packaged
 2026-12-09, not yet installed; v0.1.5 built and packaged
 2026-12-09, not yet installed; v0.1.6 built and packaged
-2026-12-09, not yet installed); no real budget has been
+2026-12-09, installed 2026-12-10 and confirmed working; v0.1.7
+built and packaged 2026-12-10, not yet installed); no real budget has been
 pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
@@ -221,6 +222,78 @@ pruning (breaks clients with an old `since`), non-JSON
 plain-text errors (round-1, deliberately unfixed),
 `X-Forwarded-For` rate-limit changes (needs the real Pi).
 
+**M2.7 (2026-12-10, v0.1.7) — round-4 audit fixes (connection +
+upgrade reinforcement).** The round-4 audit
+(`../files/relay-usage-audit-round4.md`) found no blocker and
+re-opened two earlier fixes as partial; this release does only
+its five "do first" items: (1) **Clock fix, for real (R4-M1).**
+Correction to M2.5: `time-sync.target` alone does NOT wait for a
+synced clock — it is reached as soon as timesyncd starts — so
+the v0.1.5 fix probably never bit. `install.sh` now enables
+`systemd-time-wait-sync.service` where it exists (the oneshot
+unit that actually waits until the kernel clock is synchronised
+and holds `time-sync.target` until then), and
+`actual-relay.service` also Wants/After it, so the relay only
+starts once the clock is synced. This assumes systemd-timesyncd
+is the NTP service (Raspberry Pi OS default). **No-network
+behaviour:** if the Pi boots with no network, time-wait-sync
+never completes and the relay does not start at all until NTP
+syncs the clock. That is the deliberate trade-off — with a wrong
+clock every sync would fail `clock-drift` anyway, so starting
+broken buys nothing, and a relay that is down is diagnosable
+(check the network, not the relay). Once started, later NTP loss
+does not stop the relay. Where the wait unit does not exist
+(older systemd) install continues and the service file's
+Wants/After on it are harmless no-ops, but the clock gap stays
+open. Still Pi-only to prove: pull power, reboot, check syncs
+work immediately once the service is up. (2) **Change-password
+atomicity (R4-M13).** The hash update and the session revocation
+are now one rusqlite transaction under one lock acquisition
+(`AccountDb::change_password`); v0.1.6 did them as two separate
+steps, leaving a crash window where the password had changed but
+old sessions stayed valid. Tested: login twice, change password,
+both tokens 401, re-login works. (3) **Encrypted-upload limit
+50 MB (R4-M2 + R4-L1).** Upstream allows 50 MB for
+`application/encrypted-file` uploads
+(`syncEncryptedFileSizeLimitMB`) and the official client sends
+every upload with that content type, so a 21 MB budget failed
+on the relay's 20 MB cap even though upstream accepts it. The
+upload handler now enforces the limit while buffering —
+20 MB general, 50 MB for encrypted-file — so an over-limit
+upload returns the JSON `file-too-large` error instead of
+axum's plain-text 413. Tested: 21 MB encrypted upload succeeds,
+21 MB plain and 51 MB encrypted uploads 413 with JSON
+`file-too-large`. (4) **API fallback allowlist (R4-M9).** Every
+first segment upstream mounts in `app.ts` (26.12.0) —
+`/api-keys`, `/gocardless`, `/simplefin`, `/pluggyai`, `/akahu`,
+`/enablebanking`, `/secret`, `/cors-proxy`, `/openid`, `/mode`,
+`/metrics` (plus `/info`, `/health`) — now returns JSON 404,
+never the SPA `index.html`. The web client's Settings → API
+keys page does `response.json()` on the reply and showed
+"Failed to load API keys" on HTML; a future client route under a
+new first segment called at startup would have broken login the
+same way. Unknown non-API paths (`/login`, `/budget/<id>`) still
+serve the SPA. (5) **Install rollback reinforcement (R4-M4 +
+R4-M5).** Every critical install step is now guarded, so a
+failure at any point (copying the binary/web/service files,
+daemon-reload, enable, health wait, version check) rolls back
+instead of exiting with the relay stopped and a partial install
+— POSIX sh (dash) has no ERR trap, so the guards are explicit
+`|| fail_with_rollback` checks. Rollback now also saves and
+restores `.prev` copies of the service file, backup service +
+timer and `backup.sh` (a bad new `.service` file used to persist
+and break rollback's own start), and verifies what it restored:
+the running version after rollback must be the version that was
+running before the install, not just "answers /health".
+`e2e/install-rollback-test.sh` now covers 6 scenarios (fresh
+install, version mismatch, never comes up, enable failure, bad
+service file, copy failure) — 45 checks, all passing.
+Deliberately NOT done in v0.1.7, per the audit: R4-M3
+(single-threaded runtime), R4-M6–M8 (atomic install, web/
+version tie, `.prev` integrity), R4-M14 (cache headers),
+R4-M11 (schema-version marker) — all still open, see the
+round-4 report's "Next" list.
+
 ## What M1+M2 does
 
 - `GET /health` — `{"status":"ok", "milestone":"M1+M2", ...}`.
@@ -246,7 +319,8 @@ plain-text errors (round-1, deliberately unfixed),
   (5 failed attempts per 15 minutes, matching upstream).
 - Budget files (test budgets only):
   `GET /sync/list-user-files`, `GET /sync/download-user-file`,
-  `POST /sync/upload-user-file` (20 MB limit, atomic write).
+  `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
+  for `application/encrypted-file` uploads, atomic write).
   Storage: `<data>/server-files/account.sqlite` and
   `<data>/user-files/<file-id>.blob`, plus one SQLite file per sync
   group, `<data>/user-files/group-<group-id>.sqlite`.
@@ -418,13 +492,15 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 (`arm-unknown-linux-gnueabihf.2.31`). Full evidence:
 `TEST_REPORT.md` (and `../e2e/e2e.py` for the HTTP-level flow).
 
-- `cargo test --release`: **43 passed, 0 failed** — 17 unit tests
+- `cargo test --release`: **48 passed, 0 failed** — 18 unit tests
   (MurmurHash3 vectors, timestamp parse/hash, Merkle trie vs the
   JS oracle, serializeValue, sync-store dedup/atomic-reject/
-  encrypted-verbatim, account-DB round-trips, password hash/
-  verify, rate limiter) + 18 API tests (M0 flow incl. sync
+  encrypted-verbatim, account-DB round-trips incl. the new
+  atomic change-password test, password hash/
+  verify, rate limiter) + 22 API tests (M0 flow incl. sync
   validation, needs-bootstrap, empty password, protected
-  endpoints, path traversal, 20 MB limit, real web client served
+  endpoints, path traversal, 20 MB / 50 MB encrypted upload
+  limits with JSON 413s, real web client served
   with COOP/COEP/CSP, security headers on API responses, SPA
   fallback for deep links, web-client assets incl. wasm content
   type, change-password, rate limiting, M2.1 get-user /
@@ -441,7 +517,10 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   unknown/already-deleted file returns plain-text 400
   `file-not-found`, 401s carry details `token-not-found`,
   re-upload without a group header is rejected 400
-  `file-has-reset` while a group exists and accepted after a reset)
+  `file-has-reset` while a group exists and accepted after a reset,
+  M2.7 audit fixes: 21 MB encrypted upload succeeds, 21 MB plain
+  and 51 MB encrypted uploads 413 JSON `file-too-large`, every
+  upstream first segment returns JSON 404 never HTML)
   + 8 sync tests (Node-oracle protobuf round-trip incl. exact
   Merkle JSON string, two-client convergence, conflicting edits
   both stored in timestamp order, encrypted-envelope verbatim
@@ -469,6 +548,24 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   QEMU E2E was **not** re-run for M2.4 either (same rebuild path;
   the new behaviour is covered by the API tests, host E2E and
   the live host check).
+  M2.7 live check against the host binary on port 5007 (temp
+  data dir, test budget only): `/health` version `0.1.7`,
+  `/info` build.version `26.12.0` with relayVersion `0.1.7`;
+  login twice, change password, both old tokens 401, re-login
+  with the new password works; 21 MB encrypted upload succeeds
+  (groupId returned), 21 MB plain and 51 MB encrypted uploads
+  413 with JSON `file-too-large`; every upstream first segment
+  (`/api-keys`, `/gocardless`, `/simplefin`, `/pluggyai`,
+  `/akahu`, `/enablebanking`, `/secret`, `/cors-proxy`,
+  `/openid`, `/mode`, `/metrics`, `/api-keys/`) returns 404
+  JSON `not-found`, never HTML; `/login` and `/` still serve the
+  SPA. All 38 checks passed. The install-rollback reinforcement
+  is covered by `e2e/install-rollback-test.sh` (6 scenarios, 45
+  checks, all passing) — it runs the real install.sh with stub
+  systemctl/curl. QEMU E2E was **not** re-run for M2.7 (same
+  rebuild path; the new behaviour is covered by the API tests,
+  host E2E and the live host check). The post-power-cut clock
+  behaviour is still Pi-only to prove.
   M2.1 live check against the host binary: `GET /account/get-user`
   with a token returns 200 JSON identical to `/account/validate`;
   without a token 401 JSON `unauthorized`; `GET
@@ -647,12 +744,17 @@ mismatch; use the next-newest backup instead. A truncated archive
 fails loudly at extract time, but a silently bit-rotted one passes
 `tar -tzf` and would otherwise only be found mid-restore.
 
-**Export / import and the 20 MB cap (round-3 audit §5).** The
-relay's 20 MB upload cap matches upstream's default exactly, so
-an exported budget zip over 20 MB cannot be re-imported through
-the relay's upload — that is upstream behaviour, not a relay bug.
-If your exported zip is over 20 MB, re-import it via a
-`backup.sh` restore instead, which has no size limit.
+**Export / import and the upload caps (round-3 audit §5,
+updated v0.1.7, round-4 audit R4-M2).** The relay's upload cap
+is 20 MB generally and 50 MB for `application/encrypted-file`
+uploads, matching upstream's defaults exactly (`fileSizeLimitMB`
+20, `syncEncryptedFileSizeLimitMB` 50) — and the official client
+sends every upload as `application/encrypted-file`, so a
+re-imported export zip up to 50 MB now works through the relay.
+An exported budget zip over 50 MB still cannot be re-imported
+through the relay's upload — that is upstream behaviour, not a
+relay bug. If your exported zip is over 50 MB, re-import it via
+a `backup.sh` restore instead, which has no size limit.
 
 **Sync log growth (round-3 audit §6, measured).** Sync messages
 are never pruned — upstream does not prune them either, and

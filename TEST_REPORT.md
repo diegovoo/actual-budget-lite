@@ -1,6 +1,111 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.7 addendum (2026-12-10, v0.1.7) — round-4 audit fixes, "do first" five
+
+**Diagnosis:** the round-4 usage audit
+(`../files/relay-usage-audit-round4.md`, connection + upgrade
+reinforcement) found no blocker, but re-opened two earlier fixes
+as partial and raised two items to MEDIUM: (1) R4-M1 — the v0.1.5
+clock fix (`time-sync.target` in the unit) probably never bit,
+because that target is reached as soon as timesyncd *starts*,
+not when the clock is synced; only `systemd-time-wait-sync`
+actually waits. (2) R4-M13 — change-password did the hash update
+and the session revocation as two separate lock acquisitions,
+leaving a crash window where the password had changed but old
+sessions stayed valid. (3) R4-M2 — the upload route capped every
+upload at 20 MB at the axum layer, so a 21 MB budget failed even
+though upstream allows 50 MB for `application/encrypted-file`
+uploads (and the official client sends every upload with that
+content type); the 413 was axum plain text, not JSON (R4-L1).
+(4) R4-M9 — `/api-keys` (and every other upstream first segment
+the relay does not implement) returned 200 `text/html`
+(`index.html`), and the web client's Settings → API keys page
+does `response.json()` on the reply. (5) R4-M4 + R4-M5 — rollback
+covered only 2 of ~10 install failure points (health wait +
+version check), never saved the service file, backup timer or
+backup.sh, and never verified what it restored.
+
+**Fix:** (1) `install.sh` enables
+`systemd-time-wait-sync.service` where it exists (checked with
+`systemctl cat`, non-fatal if enabling fails), and
+`actual-relay.service` adds it to `After=`/`Wants=` — a
+Wants/After on a unit that does not exist is a harmless no-op,
+so installs on systems without it keep working. The no-network
+behaviour is documented in README and in the service file:
+with no network at boot the relay does not start at all until
+NTP syncs the clock (deliberate — a wrong clock fails every
+sync with `clock-drift` anyway). Verified the unit's semantics
+on the build host (systemd 255: oneshot,
+`TimeoutStartSec=infinity`, `Before=time-sync.target`,
+`WantedBy=sysinit.target`) and that `systemctl cat` on a
+missing unit exits 1; `systemd-analyze verify` on the updated
+unit shows no new errors (only the pre-existing "not
+executable" note, because `/opt/actual-relay` does not exist on
+the build machine). (2) New `AccountDb::change_password(&mut
+self, hash)` runs the hash upsert and `DELETE FROM sessions`
+in one rusqlite transaction; `change_password` calls it under a
+single lock acquisition. New unit test
+`change_password_revokes_sessions_atomically` plus the existing
+API test (login twice, change password, both tokens 401,
+re-login works). (3) The upload route lost its
+`DefaultBodyLimit` layer; `upload_user_file` now takes the raw
+request and enforces the content-type-aware limit while
+buffering with `axum::body::to_bytes` (20 MB general, 50 MB
+`application/encrypted-file`), returning JSON `file-too-large`
+on overflow. New API tests: 21 MB encrypted upload succeeds;
+21 MB plain and 51 MB encrypted uploads 413 with JSON
+`file-too-large`. (4) `fallback_handler`'s allowlist now covers
+every first segment upstream mounts in `app.ts` (26.12.0):
+`account`, `sync`, `admin`, `api-keys`, `gocardless`,
+`simplefin`, `pluggyai`, `akahu`, `enablebanking`, `secret`,
+`cors-proxy`, `openid`, `mode`, `metrics`, `info`, `health`
+— verified against the pinned 26.12.0 source. New API test
+`upstream_api_segments_return_json_404_never_html` covers all
+18 paths (incl. `/api-keys/` with trailing slash); the SPA
+fallback test still proves `/login` and `/budget/<id>` serve
+`index.html`. (5) `install.sh` now guards every critical step
+with explicit `|| fail_with_rollback` — POSIX sh (dash) has no
+ERR trap (`trap: ERR: bad trap`, verified on the build host),
+so a trap was not an option — and rollback saves/restores
+`.prev` copies of the service file, backup service + timer and
+`backup.sh`, then verifies the restored `/health` version
+against the version captured before the install started
+(`PREVIOUS_VERSION`). `e2e/install-rollback-test.sh` now
+covers 6 scenarios (fresh install, version mismatch, never
+comes up, enable failure, bad service file, copy failure):
+**45/45 checks pass**; its curl stub's `/health` now follows
+the installed binary so rollback's version verification is
+exercised for real. The bootstrap password prompt is
+deliberately NOT guarded by rollback: the install is verified
+good by then, and a failed bootstrap must not roll back a
+working relay (pre-existing R4-L12 behaviour).
+
+**Tests:** `cargo test --release` **48/48 PASS** (18 unit + 22
+API + 8 sync; new: `change_password_revokes_sessions_atomically`,
+`upload_encrypted_file_over_20mb_accepted`,
+`upload_encrypted_file_over_50mb_rejected_as_json`,
+`upstream_api_segments_return_json_404_never_html`;
+`upload_over_20mb_rejected` now also asserts the JSON 413
+shape; the four hardcoded `0.1.6` version assertions in
+`tests/api.rs` were updated to `0.1.7`).
+`cargo clippy --release --all-targets`: **0 warnings**. Host
+E2E (`e2e/e2e.py`): **all checks passed + restore drill OK**.
+Install-rollback test: **45/45 checks pass**. Live temp-instance
+check on 127.0.0.1:5007 (fresh temp data dir, test budgets
+only): `/health` version `0.1.7`, `/info` build.version
+`26.12.0` + relayVersion `0.1.7`; login twice, change password,
+both old tokens 401, re-login works; 21 MB encrypted upload
+succeeds, 21 MB plain and 51 MB encrypted uploads 413 JSON
+`file-too-large`; all 11 upstream first segments (+
+`/api-keys/`) return 404 JSON `not-found`, never HTML; `/login`
+and `/` still serve the SPA — **38/38 checks passed**. No relay
+process left running. QEMU E2E was not re-run for M2.7 (same
+rebuild path as before; new behaviour covered by the API tests,
+host E2E and the live host check). Still Pi-only to prove: the
+post-power-cut clock behaviour (R4-M1/R4-M15), Tailscale Serve
+behaviour, and real Pi timings.
 
 ## M2.6 addendum (2026-12-09, v0.1.6) — round-3 audit fixes
 

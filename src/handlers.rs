@@ -87,7 +87,11 @@
 //!   (URL-encoded budget name, required), `X-Actual-File-Id`
 //!   (required, UUID), optional `X-Actual-Group-Id`,
 //!   `X-Actual-Encrypt-Meta` (JSON, `{"keyId": "…"}`),
-//!   `X-Actual-Format`. Body: raw blob bytes, 20 MB limit.
+//!   `X-Actual-Format`. Body: raw blob bytes — 20 MB limit
+//!   generally, 50 MB for `application/encrypted-file` uploads
+//!   (upstream's `syncEncryptedFileSizeLimitMB`; the official
+//!   client sends every upload with that content type). Over the
+//!   limit → HTTP 413 JSON `file-too-large`.
 //!   Success: `{"status":"ok","groupId":"<uuid>"}`. New files get a
 //!   fresh group id; re-uploads keep theirs. The blob is written to a
 //!   temp file and atomically renamed (upstream's `atomicWriteFile`).
@@ -139,13 +143,13 @@
 
 use crate::account_db::BudgetFile;
 use crate::auth;
-use crate::config::MAX_UPLOAD_BYTES;
+use crate::config::{MAX_UPLOAD_BYTES, MAX_UPLOAD_ENCRYPTED_BYTES};
 use crate::proto::sync::{SyncRequest, SyncResponse};
 use crate::state::AppState;
 use crate::sync_store::{self, SyncError};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use prost::Message as ProstMessage;
@@ -581,24 +585,20 @@ pub async fn change_password(
     }
     let new_hash = auth::hash_password(&new)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    // M2.7 (round-4 audit R4-M13): the hash update and the
+    // session revocation happen in ONE transaction under ONE
+    // lock acquisition (`AccountDb::change_password`), matching
+    // upstream (`accounts/password.js` does both in a single
+    // `accountDb.transaction()`). v0.1.6 did them as two separate
+    // lock acquisitions, leaving a microsecond crash window
+    // where the password had changed but old sessions stayed
+    // valid. The caller's own token dies too — the client must
+    // log in again after a password change.
     state
         .db
         .lock()
         .unwrap()
-        .set_password_hash(&new_hash)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    // M2.6 (round-3 audit §1): a password change revokes ALL
-    // sessions, including the caller's own token — matching upstream
-    // (`accounts/password.js` deletes every password session in the
-    // same transaction as the password update). Without this, a
-    // stolen token would keep working forever even after the
-    // password was changed because it leaked. The client must log
-    // in again after a password change.
-    state
-        .db
-        .lock()
-        .unwrap()
-        .delete_all_sessions()
+        .change_password(&new_hash)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(Json(json!({ "status": "ok", "data": {} })))
 }
@@ -677,12 +677,35 @@ pub async fn download_user_file(
 pub async fn upload_user_file(
     State(state): State<App>,
     headers: HeaderMap,
-    body: Bytes,
+    req: Request<Body>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     let _user_id = require_session(&state, &headers)?;
-    if body.len() > MAX_UPLOAD_BYTES {
-        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large"));
-    }
+    // M2.7 (round-4 audit R4-M2 + R4-L1): upstream limits
+    // (`load-config.js`) are 20 MB general (`fileSizeLimitMB`)
+    // and 50 MB for `application/encrypted-file` uploads
+    // (`syncEncryptedFileSizeLimitMB`), and the official client
+    // sends every upload with that content type
+    // (`loot-core/.../cloud-storage.ts` `upload()`). The limit
+    // is enforced while buffering the body, so an over-limit
+    // upload returns the JSON `file-too-large` error instead of
+    // axum's plain-text 413 — the old `DefaultBodyLimit` layer
+    // in `lib.rs` rejected before the handler could answer, and
+    // its 20 MB cap made the handler's own (dead) length check
+    // unreachable for encrypted uploads.
+    let is_encrypted = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.starts_with("application/encrypted-file"))
+        .unwrap_or(false);
+    let limit = if is_encrypted {
+        MAX_UPLOAD_ENCRYPTED_BYTES
+    } else {
+        MAX_UPLOAD_BYTES
+    };
+    let body = match axum::body::to_bytes(req.into_body(), limit).await {
+        Ok(b) => b,
+        Err(_) => return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large")),
+    };
     let name_header = match headers.get("x-actual-name").and_then(|v| v.to_str().ok()) {
         None => return Err(err(StatusCode::BAD_REQUEST, "single-x-actual-name-required")),
         Some(v) => v.to_string(),

@@ -4,6 +4,75 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.7 — 2026-12-10 — round-4 audit fixes, "do first" five (connection + upgrade reinforcement)
+
+- Clock fix, for real (round-4 audit R4-M1, MEDIUM, re-opened):
+  `time-sync.target` alone does NOT wait for a synced clock — it
+  is reached as soon as timesyncd starts — so the v0.1.5 fix
+  probably never bit. `install.sh` now enables
+  `systemd-time-wait-sync.service` where it exists, and
+  `actual-relay.service` also Wants/After it, so the relay only
+  starts once the clock is synchronised. Graceful where the unit
+  does not exist (older systemd): install continues, the
+  service file's Wants/After are harmless no-ops, but the clock
+  gap stays open. Documented the no-network behaviour: if the Pi
+  boots with no network, time-wait-sync never completes and the
+  relay does not start at all until NTP syncs the clock — the
+  deliberate trade-off, since a wrong clock fails every sync
+  with `clock-drift` anyway. Still Pi-only to prove (pull power,
+  reboot, check syncs work immediately once the service is up).
+- Change-password atomicity (round-4 audit R4-M13, MEDIUM):
+  hash update + session revocation are now one rusqlite
+  transaction under one lock acquisition
+  (`AccountDb::change_password`); v0.1.6 did them as two
+  separate steps, leaving a crash window where the password had
+  changed but old sessions stayed valid. New unit test
+  `change_password_revokes_sessions_atomically`; the existing
+  API test (login twice, change password, both tokens 401,
+  re-login works) still covers the behaviour.
+- Encrypted-upload limit 50 MB (round-4 audit R4-M2, MEDIUM,
+  plus R4-L1 JSON 413): upstream allows 50 MB for
+  `application/encrypted-file` uploads
+  (`syncEncryptedFileSizeLimitMB`) and the official client sends
+  every upload with that content type, so a 21 MB budget failed
+  on the relay's 20 MB cap. The upload handler now enforces the
+  limit while buffering — 20 MB general, 50 MB encrypted — and
+  an over-limit upload returns JSON `file-too-large` instead of
+  axum's plain-text 413 (the old `DefaultBodyLimit` layer
+  rejected before the handler could answer). New API tests: 21
+  MB encrypted upload succeeds; 21 MB plain and 51 MB encrypted
+  uploads 413 with JSON `file-too-large`.
+- API fallback allowlist (round-4 audit R4-M9, MEDIUM): every
+  first segment upstream mounts in `app.ts` (26.12.0) —
+  `api-keys`, `gocardless`, `simplefin`, `pluggyai`, `akahu`,
+  `enablebanking`, `secret`, `cors-proxy`, `openid`, `mode`,
+  `metrics` (plus `info`, `health`) — now returns JSON 404,
+  never the SPA `index.html`. The web client's Settings → API
+  keys page does `response.json()` on the reply and showed
+  "Failed to load API keys" on HTML. New API test covers all 18
+  paths; unknown non-API paths (`/login`, `/budget/<id>`) still
+  serve the SPA.
+- Install rollback reinforcement (round-4 audit R4-M4 + R4-M5,
+  MEDIUM): every critical install step is now guarded with an
+  explicit `|| fail_with_rollback` — POSIX sh (dash) has no ERR
+  trap, so a trap would not have worked — covering the .prev
+  saves, binary/web/service copies, daemon-reload, enable,
+  health wait and version check. Rollback now also saves and
+  restores `.prev` copies of the service file, backup service +
+  timer and `backup.sh`, and verifies what it restored: the
+  running version after rollback must be the version that was
+  running before the install. `e2e/install-rollback-test.sh`
+  now covers 6 scenarios (fresh install, version mismatch,
+  never comes up, enable failure, bad service file, copy
+  failure): 45/45 checks pass. The curl stub's /health now
+  follows the installed binary, so rollback's version
+  verification is exercised for real.
+- Deliberately NOT done in v0.1.7, per the audit: R4-M3
+  (single-threaded runtime), R4-M6–M8 (atomic install, web/
+  version tie, `.prev` integrity), R4-M14 (cache headers),
+  R4-M11 (schema-version marker) — see the round-4 report's
+  "Next" list.
+
 ## 0.1.6 — 2026-12-09 — round-3 audit fixes (production-readiness)
 
 - Change-password now invalidates ALL sessions (round-3 audit

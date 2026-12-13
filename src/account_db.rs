@@ -123,6 +123,31 @@ impl AccountDb {
         Ok(())
     }
 
+    /// Change the password AND revoke all sessions in ONE
+    /// transaction, under one lock acquisition (round-4 audit
+    /// R4-M13, v0.1.7). Upstream
+    /// (`packages/sync-server/src/accounts/password.js`
+    /// `changePassword`) does the hash `UPDATE` and the
+    /// `DELETE FROM sessions WHERE auth_method = 'password'`
+    /// inside a single `accountDb.transaction()`; doing them as
+    /// two separate lock acquisitions (v0.1.6) left a crash
+    /// window — killed between the two statements, the password
+    /// had changed but every old session stayed valid, which is
+    /// exactly the leak round 3 closed. Needs `&mut self`:
+    /// rusqlite transactions borrow the connection mutably, and
+    /// the `Mutex<AccountDb>` in `AppState` is what makes that
+    /// safe here.
+    pub fn change_password(&mut self, hash: &str) -> Result<(), rusqlite::Error> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO auth (id, password_hash) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET password_hash = excluded.password_hash",
+            params![hash],
+        )?;
+        tx.execute("DELETE FROM sessions", [])?;
+        tx.commit()
+    }
+
     pub fn password_hash(&self) -> Result<Option<String>, rusqlite::Error> {
         self.conn
             .query_row("SELECT password_hash FROM auth WHERE id = 1", [], |r| r.get(0))
@@ -341,6 +366,22 @@ mod tests {
         assert_eq!(db.validate_token("tok-1").unwrap().as_deref(), Some("admin"));
         db.delete_session("tok-1").unwrap();
         assert_eq!(db.validate_token("tok-1").unwrap(), None);
+    }
+
+    #[test]
+    fn change_password_revokes_sessions_atomically() {
+        // M2.7 (round-4 audit R4-M13): the hash update and the
+        // session revocation are one transaction — after the call
+        // the new hash is stored AND every pre-existing session
+        // is gone, with no window in between.
+        let mut db = temp_db();
+        db.set_password_hash("old-hash").unwrap();
+        db.create_session("tok-1", "admin").unwrap();
+        db.create_session("tok-2", "admin").unwrap();
+        db.change_password("new-hash").unwrap();
+        assert_eq!(db.password_hash().unwrap().as_deref(), Some("new-hash"));
+        assert_eq!(db.validate_token("tok-1").unwrap(), None);
+        assert_eq!(db.validate_token("tok-2").unwrap(), None);
     }
 
     #[test]

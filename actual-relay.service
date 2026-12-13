@@ -15,15 +15,29 @@
 # * The Pi Zero W has no real-time clock: after a power cut it boots
 #   with a wrong clock until NTP corrects it, and the relay rejects
 #   syncs more than 5 minutes in the future as `clock-drift`. So the
-#   unit waits for time-sync.target as well as network-online.target
-#   — the relay does not start until the clock is synced (round-2
-#   audit §8, v0.1.5). This can only be proven on the real Pi: pull
-#   power, reboot, and check that syncs work immediately once the
-#   service is up, instead of failing with a clock error.
+#   unit waits for time-sync.target as well as network-online.target.
+#   v0.1.7 correction (round-4 audit R4-M1): `time-sync.target`
+#   alone does NOT wait for a synced clock — it is reached as soon
+#   as timesyncd starts. The unit that actually waits is
+#   systemd-time-wait-sync.service (oneshot, TimeoutStartSec=
+#   infinity, Before=time-sync.target), so this unit also Wants/
+#   After it, and install.sh enables it where it exists. A Wants/
+#   After on a unit that does not exist is a harmless no-op, so
+#   this stays safe on systems without it — but then the clock gap
+#   stays open. No-network behaviour (see README): if the Pi boots
+#   with no network, time-wait-sync never completes and the relay
+#   does not start at all until NTP syncs the clock. That is the
+#   deliberate trade-off — with a wrong clock every sync would fail
+#   `clock-drift` anyway, so starting broken buys nothing, and a
+#   relay that is down is diagnosable (check the network, not the
+#   relay). Once started, later NTP loss does not stop the relay.
+#   This can only be proven on the real Pi: pull power, reboot,
+#   and check that syncs work immediately once the service is up,
+#   instead of failing with a clock error.
 [Unit]
 Description=Actual Budget Rust sync relay (M1+M2)
-After=network-online.target time-sync.target
-Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target systemd-time-wait-sync.service
+Wants=network-online.target time-sync.target systemd-time-wait-sync.service
 
 [Service]
 Type=simple

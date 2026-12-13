@@ -33,8 +33,19 @@ pub struct Config {
 }
 
 pub const DEFAULT_PORT: u16 = 5006;
-/// Maximum budget-file upload, in bytes (upstream default: 20 MB).
+/// Maximum budget-file upload, in bytes (upstream default: 20 MB,
+/// `fileSizeLimitMB` in `load-config.js`).
 pub const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+/// Maximum budget-file upload for `application/encrypted-file`
+/// bodies, in bytes (upstream default: 50 MB,
+/// `syncEncryptedFileSizeLimitMB` in `load-config.js`). The
+/// official client sends every upload with that content type
+/// (`loot-core/src/server/cloud-storage.ts` `upload()`), so this
+/// is the limit real uploads hit. M2.7 (round-4 audit R4-M2):
+/// the relay used to cap every upload at 20 MB at the axum
+/// layer, so a 21 MB budget failed even though upstream accepts
+/// it.
+pub const MAX_UPLOAD_ENCRYPTED_BYTES: usize = 50 * 1024 * 1024;
 
 impl Config {
     pub fn from_env_and_args() -> Self {

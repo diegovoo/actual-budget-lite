@@ -422,6 +422,9 @@ async fn path_traversal_file_id_rejected() {
 
 #[tokio::test]
 async fn upload_over_20mb_rejected() {
+    // A non-encrypted upload over 20 MB is rejected with the
+    // JSON `file-too-large` error (upstream's fileSizeLimitMB),
+    // not axum's plain-text 413 (M2.7, round-4 audit R4-L1).
     let app = test_app();
     let token = bootstrap_and_login(&app).await;
     let big = vec![0u8; 20 * 1024 * 1024 + 1]; // 20 MB + 1 byte
@@ -433,8 +436,118 @@ async fn upload_over_20mb_rejected() {
         .header("x-actual-file-id", "11111111-2222-3333-4444-555555555555")
         .body(Body::from(big))
         .unwrap();
-    let (status, _) = call(&app, req).await;
+    let (status, text, content_type) = call_raw(&app, req).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        content_type.contains("application/json"),
+        "413 content-type {content_type} must be JSON, not axum plain text"
+    );
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["status"], "error");
+    assert_eq!(body["reason"], "file-too-large");
+}
+
+#[tokio::test]
+async fn upload_encrypted_file_over_20mb_accepted() {
+    // M2.7 (round-4 audit R4-M2): upstream allows 50 MB for
+    // `application/encrypted-file` uploads
+    // (`syncEncryptedFileSizeLimitMB`), and the official client
+    // sends every upload with that content type — so a 21 MB
+    // encrypted upload must succeed where a plain one 413s.
+    // v0.1.6 capped every upload at 20 MB at the axum layer.
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+    let big = vec![0u8; 21 * 1024 * 1024];
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Big%20Budget")
+        .header("x-actual-file-id", "11111111-2222-3333-4444-555555555555")
+        .header("content-type", "application/encrypted-file")
+        .body(Body::from(big))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+}
+
+#[tokio::test]
+async fn upload_encrypted_file_over_50mb_rejected_as_json() {
+    // Even encrypted uploads have a limit (upstream's 50 MB),
+    // and it is the same JSON `file-too-large` error.
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+    let big = vec![0u8; 50 * 1024 * 1024 + 1]; // 50 MB + 1 byte
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Too%20Big")
+        .header("x-actual-file-id", "11111111-2222-3333-4444-555555555555")
+        .header("content-type", "application/encrypted-file")
+        .body(Body::from(big))
+        .unwrap();
+    let (status, text, content_type) = call_raw(&app, req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(
+        content_type.contains("application/json"),
+        "413 content-type {content_type} must be JSON, not axum plain text"
+    );
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["status"], "error");
+    assert_eq!(body["reason"], "file-too-large");
+}
+
+#[tokio::test]
+async fn upstream_api_segments_return_json_404_never_html() {
+    // M2.7 (round-4 audit R4-M9): every first segment upstream
+    // mounts in app.ts (26.12.0) must return JSON 404, never the
+    // SPA index.html. The web client's Settings → API keys page
+    // does response.json() on the reply and shows "Failed to load
+    // API keys" on HTML; a future client route under a new first
+    // segment called at startup would break login the same way.
+    // Unknown non-API paths still serve the SPA (see
+    // spa_fallback_serves_index_for_deep_links).
+    let app = test_app();
+    for uri in [
+        "/api-keys",
+        "/api-keys/",
+        "/api-keys/list",
+        "/gocardless",
+        "/simplefin",
+        "/pluggyai",
+        "/akahu",
+        "/enablebanking",
+        "/secret",
+        "/cors-proxy",
+        "/openid",
+        "/mode",
+        "/metrics",
+        "/info/extra",
+        "/health/extra",
+        "/account/unknown-route",
+        "/sync/unknown-route",
+        "/admin/unknown-route",
+    ] {
+        let (status, text, content_type) = call_raw(
+            &app,
+            Request::builder().uri(uri).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "GET {uri}");
+        assert!(
+            content_type.contains("application/json"),
+            "GET {uri} content-type {content_type} must be JSON, never HTML"
+        );
+        assert!(
+            !text.contains("<title>Actual</title>"),
+            "GET {uri} must not serve index.html"
+        );
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["status"], "error", "GET {uri}");
+        assert_eq!(body["reason"], "not-found", "GET {uri}");
+    }
 }
 
 #[tokio::test]
@@ -833,13 +946,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.6");
+    assert_eq!(body["relayVersion"], "0.1.7");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.6");
+    assert_eq!(body["version"], "0.1.7");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1416,10 +1529,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.6");
+    assert_eq!(body["relayVersion"], "0.1.7");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.6");
+    assert_eq!(body["version"], "0.1.7");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.

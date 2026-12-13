@@ -17,10 +17,16 @@
 //!   (Actuali requires it — see `handlers.rs`); trailing-slash
 //!   normalisation for API routes (see `build_service`); API
 //!   requests that match no route return 404 JSON, never
-//!   `index.html`; `GET /account/server-prefs` (app-compat, upstream
-//!   has only POST) returns `{"status":"ok","data":{"prefs":{}}}`.
+//!   `index.html` — for every first segment upstream mounts in
+//!   `app.ts` (26.12.0), not just the ones the relay implements
+//!   (see `fallback_handler`); `GET /account/server-prefs`
+//!   (app-compat, upstream has only POST) returns
+//!   `{"status":"ok","data":{"prefs":{}}}`.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
-//!   `POST /sync/upload-user-file` (20 MB limit),
+//!   `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
+//!   for `application/encrypted-file` uploads — upstream's
+//!   `syncEncryptedFileSizeLimitMB`; over the limit → HTTP 413
+//!   JSON `file-too-large`),
 //!   `GET /sync/get-user-file-info`,
 //!   `POST /sync/update-user-filename`,
 //!   `POST /sync/delete-user-file`, `POST /sync/reset-user-file`,
@@ -118,11 +124,13 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/account/change-password", post(handlers::change_password))
         .route("/sync/list-user-files", get(handlers::list_user_files))
         .route("/sync/download-user-file", get(handlers::download_user_file))
-        .route(
-            "/sync/upload-user-file",
-            post(handlers::upload_user_file)
-                .layer(DefaultBodyLimit::max(config::MAX_UPLOAD_BYTES)),
-        )
+        // No DefaultBodyLimit layer here: the upload handler
+        // enforces its own content-type-aware limit while
+        // buffering (20 MB general, 50 MB for
+        // application/encrypted-file — M2.7, round-4 audit R4-M2),
+        // so an over-limit upload gets the JSON `file-too-large`
+        // error instead of axum's plain-text 413.
+        .route("/sync/upload-user-file", post(handlers::upload_user_file))
         .route("/sync/get-user-file-info", get(handlers::get_user_file_info))
         .route("/sync/update-user-filename", post(handlers::update_user_filename))
         .route("/sync/delete-user-file", post(handlers::delete_user_file))
@@ -201,13 +209,22 @@ async fn method_not_allowed_handler() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-/// Fallback for requests that match no route (M2.2).
+/// Fallback for requests that match no route (M2.2, extended M2.7).
 ///
-/// * API paths (`/account/*`, `/sync/*`, `/admin/*` — first path
-///   segment) return 404 JSON, never `index.html`. Before M2.2 an
+/// * API paths return 404 JSON, never `index.html`. Before M2.2 an
 ///   unknown API path fell through to the SPA fallback and returned
 ///   200 `text/html`, which clients (correctly) read as "the server
-///   responded with a login page instead of data".
+///   responded with a login page instead of data". M2.7 (round-4
+///   audit R4-M9): the allowlist covers every first segment
+///   upstream mounts in `app.ts` (26.12.0) — `/sync`, `/account`,
+///   `/api-keys`, `/gocardless`, `/simplefin`, `/pluggyai`,
+///   `/akahu`, `/enablebanking`, `/secret`, `/cors-proxy`,
+///   `/admin`, `/openid`, plus `GET /mode`, `/info`, `/health`,
+///   `/metrics` — not just the routes the relay implements. The
+///   relay deliberately has no bank-sync, OpenID or metrics code,
+///   but a client calling one of those segments (e.g. the web
+///   client's Settings → API keys page, which does
+///   `response.json()` on the reply) must get JSON, not HTML.
 /// * Everything else (GET/HEAD only) is served from `web/` with
 ///   the upstream SPA fallback: static files, and any other path
 ///   returns `index.html` so the React router can handle deep
@@ -218,7 +235,25 @@ async fn fallback_handler(
 ) -> Response {
     let path = req.uri().path().to_string();
     let first_segment = path.split('/').nth(1).unwrap_or("");
-    let is_api = matches!(first_segment, "account" | "sync" | "admin");
+    let is_api = matches!(
+        first_segment,
+        "account"
+            | "sync"
+            | "admin"
+            | "api-keys"
+            | "gocardless"
+            | "simplefin"
+            | "pluggyai"
+            | "akahu"
+            | "enablebanking"
+            | "secret"
+            | "cors-proxy"
+            | "openid"
+            | "mode"
+            | "metrics"
+            | "info"
+            | "health"
+    );
     if is_api || (req.method() != Method::GET && req.method() != Method::HEAD) {
         return (
             StatusCode::NOT_FOUND,
