@@ -204,14 +204,77 @@ fn decode_response(bytes: &[u8]) -> SyncResponse {
 
 // ---------------------------------------------------------------------
 
+// Node-oracle fixtures, base64-embedded so the tests run from a
+// fresh clone with no binary files in the repo. Decoded bytes are
+// exactly what @actual-app/crdt 3.1.4 (Node) produced for the
+// request/response asserted in `proto_round_trip_against_node_oracle`.
+const SYNC_REQUEST_B64: &str = concat!(
+    "CncKLjIwMjYtMTItMDhUMTA6MDA6MDAuMDAwWi0wMDAwLUFBQUFBQUFBQUFBQUFBQUEaRQoMdHJh",
+    "bnNhY3Rpb25zEiQxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEaBmFtb3VudCIH",
+    "TjoxMjM0NQo6Ci4yMDI2LTEyLTA4VDEwOjAwOjAwLjAwMFotMDAwMS1BQUFBQUFBQUFBQUFBQUFB",
+    "EAEaBt6tvu8AERIkMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTExGiQyMjIyMjIy",
+    "Mi0yMjIyLTIyMjItMjIyMi0yMjIyMjIyMjIyMjIyLjE5NzAtMDEtMDFUMDA6MDA6MDAuMDAwWi0w",
+    "MDAwLTAwMDAwMDAwMDAwMDAwMDA=",
+);
+const SYNC_RESPONSE_B64: &str = concat!(
+    "CncKLjIwMjYtMTItMDhUMTA6MDA6MDAuMDAwWi0wMDAwLUFBQUFBQUFBQUFBQUFBQUEaRQoMdHJh",
+    "bnNhY3Rpb25zEiQxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEaBmFtb3VudCIH",
+    "TjoxMjM0NRK3B3siMSI6eyIxIjp7IjIiOnsiMiI6eyIyIjp7IjEiOnsiMSI6eyIyIjp7IjEiOnsi",
+    "MCI6eyIwIjp7IjIiOnsiMCI6eyIwIjp7IjAiOnsiMiI6eyJoYXNoIjotMTQ1NjQzMDQzOX0sImhh",
+    "c2giOi0xNDU2NDMwNDM5fSwiaGFzaCI6LTE0NTY0MzA0Mzl9LCJoYXNoIjotMTQ1NjQzMDQzOX0s",
+    "Imhhc2giOi0xNDU2NDMwNDM5fSwiaGFzaCI6LTE0NTY0MzA0Mzl9LCJoYXNoIjotMTQ1NjQzMDQz",
+    "OX0sImhhc2giOi0xNDU2NDMwNDM5fSwiaGFzaCI6LTE0NTY0MzA0Mzl9LCJoYXNoIjotMTQ1NjQz",
+    "MDQzOX0sImhhc2giOi0xNDU2NDMwNDM5fSwiaGFzaCI6LTE0NTY0MzA0Mzl9LCJoYXNoIjotMTQ1",
+    "NjQzMDQzOX0sImhhc2giOi0xNDU2NDMwNDM5fSwiaGFzaCI6LTE0NTY0MzA0Mzl9LCJoYXNoIjot",
+    "MTQ1NjQzMDQzOX0sIjIiOnsiMCI6eyIwIjp7IjIiOnsiMSI6eyIwIjp7IjAiOnsiMSI6eyIwIjp7",
+    "IjEiOnsiMSI6eyIwIjp7IjAiOnsiMiI6eyIyIjp7IjAiOnsiaGFzaCI6NTkwMDA3NzM5fSwiMSI6",
+    "eyJoYXNoIjotMTg3MjM2NTI4Nn0sImhhc2giOi0xMjg2NjU0ODE1fSwiaGFzaCI6LTEyODY2NTQ4",
+    "MTV9LCJoYXNoIjotMTI4NjY1NDgxNX0sImhhc2giOi0xMjg2NjU0ODE1fSwiMSI6eyIxIjp7IjAi",
+    "OnsiMiI6eyIwIjp7Imhhc2giOjExMDA0MTM0NTV9LCJoYXNoIjoxMTAwNDEzNDU1fSwiaGFzaCI6",
+    "MTEwMDQxMzQ1NX0sImhhc2giOjExMDA0MTM0NTV9LCJoYXNoIjoxMTAwNDEzNDU1fSwiaGFzaCI6",
+    "LTIyMDYwNjgwMn0sImhhc2giOi0yMjA2MDY4MDJ9LCJoYXNoIjotMjIwNjA2ODAyfSwiaGFzaCI6",
+    "LTIyMDYwNjgwMn0sImhhc2giOi0yMjA2MDY4MDJ9LCJoYXNoIjotMjIwNjA2ODAyfSwiaGFzaCI6",
+    "LTIyMDYwNjgwMn0sImhhc2giOi0yMjA2MDY4MDJ9LCJoYXNoIjotMjIwNjA2ODAyfSwiaGFzaCI6",
+    "LTIyMDYwNjgwMn0sImhhc2giOi0yMjA2MDY4MDJ9LCJoYXNoIjoxNTQyMDI0MjQ3fQ==",
+);
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    fn val(c: u8) -> u32 {
+        match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("invalid base64 byte {c}"),
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| *b != b'=').collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= val(c) << (18 - 6 * i);
+        }
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(acc as u8);
+        }
+    }
+    out
+}
+
+
 #[test]
 fn proto_round_trip_against_node_oracle() {
     // Fixtures encoded by the real @actual-app/crdt 3.1.4 (Node)
     // — see /tmp/oracle/oracle.mjs and tests/fixtures/vectors.json.
     // The Rust prost types must decode them and re-encode them
     // byte-for-byte: that is the field-number verification.
-    let fixture = std::fs::read("tests/fixtures/sync-request.bin")
-        .expect("tests/fixtures/sync-request.bin must exist");
+    let fixture = b64_decode(SYNC_REQUEST_B64);
     let req = SyncRequest::decode(&fixture[..]).expect("fixture must decode");
     assert_eq!(req.file_id, "11111111-1111-1111-1111-111111111111");
     assert_eq!(req.group_id, "22222222-2222-2222-2222-222222222222");
@@ -234,7 +297,7 @@ fn proto_round_trip_against_node_oracle() {
         "re-encoding the Node-encoded request must be byte-identical"
     );
 
-    let resp_fixture = std::fs::read("tests/fixtures/sync-response.bin").unwrap();
+    let resp_fixture = b64_decode(SYNC_RESPONSE_B64);
     let resp = SyncResponse::decode(&resp_fixture[..]).unwrap();
     assert_eq!(resp.messages.len(), 1);
     let merkle: TrieNode = TrieNode::from_json_str(&resp.merkle);
