@@ -4,6 +4,39 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.5 — 2026-12-09 — round-2 audit fixes (procedures, no Rust changes)
+
+- Restore procedure fixed (round-2 audit §7, MEDIUM): after an
+  unclean shutdown a stale `account.sqlite-wal` replayed
+  post-backup writes over the restored database, so a restore
+  did not roll back. `backup.sh`'s restore steps now delete
+  `*-wal`/`*-shm` sidecars in `server-files/` and `user-files/`
+  before extracting (or restore into an empty `/data`). New
+  regression drill `e2e/restore-drill.py` proves it: 19/19
+  checks — backup, add a budget, SIGKILL leaving a WAL,
+  restore, only the pre-backup budget listed.
+- Pi clock fix (round-2 audit §8, MEDIUM): the Pi has no RTC,
+  so after a power cut it boots with a wrong clock until NTP
+  syncs and the relay's 5-minute drift gate rejects syncs as
+  `clock-drift`. `actual-relay.service` now waits for
+  `time-sync.target` as well as `network-online.target`
+  (verified with `systemd-analyze verify`). Can only be proven
+  on the real Pi.
+- Upgrade/rollback fix (round-2 audit §10, MEDIUM):
+  `install.sh` now stops the service itself before copying
+  (no more "Text file busy"), keeps the previous binary as
+  `actual-relay.prev` and web client as `web.prev`, and after
+  starting compares `/health`'s version with the new `VERSION`
+  file in the package — on a mismatch, or if the relay never
+  comes up, it restores the `.prev` copies, restarts, and exits
+  non-zero. Host-tested by `e2e/install-rollback-test.sh`
+  (16/16 checks: fresh install, version mismatch, never comes
+  up). `/data` and the password are still never touched.
+- Tests: 43/43 pass (17 unit + 18 API + 8 sync), clippy 0
+  warnings, host E2E all checks passed, live 5007 check passed.
+- ARM binary 2,627,288 bytes, SHA-256
+  `7fa31943cfa3acea26fa0866cead6a8f982e0fddc83a2215eb900f7a41dfc535`.
+
 ## 0.1.4 — 2026-12-09 — five-area usage-audit fixes
 
 - `GET /info` reported the relay version (`0.1.3`), so Actuali

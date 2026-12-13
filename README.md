@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.4 (M2.4 audit fixes)
+# actual-relay — M1+M2, v0.1.5 (M2.5 round-2 audit fixes)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -11,6 +11,7 @@ running on the maintainer's real Pi Zero W since 2026-12-08 (health check
 `ok`, milestone M1+M2, armv6; v0.1.1 installed 2026-12-09, v0.1.2
 installed 2026-12-09 and confirmed working in Actuali, v0.1.3
 built and packaged, not yet installed; v0.1.4 built and packaged
+2026-12-09, not yet installed; v0.1.5 built and packaged
 2026-12-09, not yet installed); no real budget has been
 pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
 
@@ -149,6 +150,36 @@ non-JSON / empty POST bodies still get axum's plain-text
 415/400 rejections instead of the JSON error shape — real
 clients always send JSON, and fixing it would mean re-plumbing
 every `Json` extractor.
+
+**M2.5 (2026-12-09, v0.1.5) — round-2 audit fixes.** The round-2
+audit (`../files/relay-usage-audit-round2.md`: two-device editing,
+backup restore, long-run Pi life, security, upgrade/rollback)
+passed all five areas in v0.1.4 and found three medium gaps, all
+fixed here: (1) the documented restore procedure did not actually
+roll back after an unclean shutdown — a stale
+`account.sqlite-wal` replayed post-backup writes over the
+restored database and resurrected budgets created after the
+backup (proven live in the audit). The procedure in `backup.sh`
+now deletes `*-wal`/`*-shm` sidecars in `server-files/` and
+`user-files/` before extracting, and the regression drill
+(`../e2e/restore-drill.py`) proves it: backup, add a budget,
+SIGKILL leaving a WAL, restore, only the pre-backup budget is
+listed. (2) The Pi has no real-time clock, so after a power cut
+it boots with a wrong clock until NTP syncs, and the relay's
+5-minute drift gate rejected legitimate syncs as `clock-drift`.
+`actual-relay.service` now waits for `time-sync.target` as well
+as `network-online.target`. This one can only be proven on the
+real Pi. (3) `install.sh` overwrote the binary in place with no
+backup and never checked the installed version. It now stops
+the service itself before copying (no more "Text file busy"),
+keeps the previous binary as `actual-relay.prev` and the web
+client as `web.prev`, and after starting compares `/health`'s
+version with the `VERSION` file shipped in the package — on a
+mismatch, or if the relay never comes up, it restores the
+`.prev` copies, restarts, and exits non-zero. The rollback
+logic is host-tested by `../e2e/install-rollback-test.sh`
+(fresh install, version mismatch, relay never comes up).
+`/data` and the password are still never touched by install.
 
 ## What M1+M2 does
 
@@ -373,12 +404,7 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
   Merkle JSON string, two-client convergence, conflicting edits
   both stored in timestamp order, encrypted-envelope verbatim
   round-trip, validation errors, old-format rejection, reset
-  flow, full M2 file-management flow). M2.4 adds one more API
-  test (`audit_fixes_v0_1_4`, 18 API tests total): /info
-  26.12.0 + relayVersion 0.1.4, /health 0.1.4, 401 details
-  token-not-found, delete-already-gone plain-text file-not-found,
-  re-upload without group 400 file-has-reset and accepted again
-  after reset.
+  flow, full M2 file-management flow).
   `cargo clippy --release --all-targets`: **0 warnings**.
   M2.3 live check against the host binary on port 5007 (temp
   data dir, test budget only): bootstrap/login, upload, then
@@ -557,8 +583,15 @@ sync tests), `cargo clippy --release --all-targets`.
 backup API, so it is safe while the relay is running — never copy
 `account.sqlite` or a group DB with plain `cp` while the relay
 writes. Backups land in `/data/backups` (newest 7 kept). Restore:
-stop the relay, unpack a backup over `/data`, fix ownership,
-start it — exact commands are in the script's header. Also export
+stop the relay, **delete stale WAL sidecars first**
+(`rm -f /data/server-files/*.sqlite-wal /data/server-files/*.sqlite-shm
+/data/user-files/*.sqlite-wal /data/user-files/*.sqlite-shm`), unpack a
+backup over `/data`, fix ownership, start it — exact commands are in
+the script's header. The WAL deletion is what makes the restore a
+true rollback: after a crash or power cut a stale WAL would otherwise
+replay post-backup writes over the restored database and resurrect
+budgets created after the backup (round-2 audit §7, fixed in v0.1.5,
+regression-tested by `e2e/restore-drill.py`). Also export
 from the app (Settings → Export Data) on a schedule — that export
 is the only artifact that survives losing both server and
 encryption password.

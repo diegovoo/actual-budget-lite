@@ -1,6 +1,94 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.5 addendum (2026-12-09, v0.1.5) — round-2 audit fixes
+
+**Diagnosis:** the round-2 usage audit
+(`../files/relay-usage-audit-round2.md`) passed all five areas
+(two-device editing, backup restore, long-run Pi life, security,
+upgrade/rollback) in v0.1.4 and found three MEDIUM gaps in the
+procedures around the relay. (1) §7 — the documented restore
+procedure did not roll back after an unclean shutdown: a stale
+`account.sqlite-wal` replayed post-backup writes over the
+restored database, resurrecting budgets created after the
+backup (proven live in the audit). (2) §8 — the Pi has no
+real-time clock; after a power cut it boots with a wrong clock
+until NTP syncs, and the relay's 5-minute drift gate rejects
+legitimate syncs as `clock-drift`; the unit only waited for
+`network-online.target`, which does not guarantee time sync.
+(3) §10 — `install.sh` overwrote the binary in place with no
+backup of the old one and never compared `/health`'s version
+with the package being installed, so a bad upgrade left the
+relay restart-looping until the old tarball was reinstalled by
+hand; it also did not stop the service itself, so a live run
+failed with "Text file busy".
+
+**Fix:** (1) `backup.sh`'s header (and README) restore
+procedure now deletes `server-files/*.sqlite-wal`,
+`server-files/*.sqlite-shm`, `user-files/*.sqlite-wal`,
+`user-files/*.sqlite-shm` before extracting the backup, and
+documents the alternative of moving `/data` aside and
+extracting into an empty `/data`. (2)
+`actual-relay.service` now has `After=`/`Wants=`
+`network-online.target time-sync.target`, so the relay does not
+start until the clock is synced. (3) `install.sh` now stops
+the service itself before copying, keeps the running binary as
+`actual-relay.prev` and the web client as `web.prev`, and
+after starting compares `/health`'s version with the `VERSION`
+file `build.sh` now writes into `dist/` (taken from
+`Cargo.toml`); on a mismatch — or if the relay never comes up
+— it restores the `.prev` copies, restarts, and exits non-zero.
+`install.sh` still only `mkdir -p`s and `chown`s `/data` and
+never touches the password. The LOW items from round 2 were
+deliberately NOT done in v0.1.5 (backup checksums, log growth,
+watchdog, rate-limit header, session expiry, `build.sh`
+`dist/` handling) — they are recorded in the round-2 report
+for a later release.
+
+**Tests:** `cargo test --release` **43/43 PASS** (17 unit + 18
+API + 8 sync; the two hardcoded `0.1.4` version assertions in
+`tests/api.rs` were updated to `0.1.5` with the bump — no
+behaviour change). `cargo clippy --release --all-targets`: **0
+warnings**. Host E2E (`e2e/e2e.py`): **all checks passed**.
+New restore drill (`e2e/restore-drill.py`): **19/19 checks
+passed** — backup, add a budget, SIGKILL leaving a WAL,
+restore per the fixed procedure, only the pre-backup budget
+listed (no WAL resurrection), login with the original
+password, info/download/sync for the restored budget correct,
+post-backup budget's download fails. New install rollback
+test (`e2e/install-rollback-test.sh`, real `install.sh`
+against temp dirs with stubbed systemctl/curl/file/id/chown):
+**16/16 checks passed** — fresh install (version check
+passes), version-mismatch upgrade (non-zero exit, binary +
+web restored from `.prev`), relay-never-comes-up upgrade
+(non-zero exit, rollback restores previous). Unit file
+verified with `systemd-analyze verify`: the only complaint is
+the missing `/opt/actual-relay/actual-relay` binary on the
+build machine (expected — it is installed on the Pi, not
+here); no syntax errors. Live check against the host binary
+on port 5007 (temp data dir, test budget only): `/health`
+version `0.1.5`, `/info` `build.version` `26.12.0` +
+`relayVersion` `0.1.5`, bootstrap/login/upload/list all OK.
+QEMU E2E was **not** re-run for M2.5 (ARM binary rebuilt the
+same way as before; no Rust code changed in this release —
+only scripts, the unit file, tests and docs). **Still needs
+the real Pi to prove:** the `time-sync.target` wait after a
+real power cut (does the service start only once the clock is
+synced, and do syncs work immediately?); the fixed restore
+procedure on the Pi's real `/data` layout; an actual upgrade
++ rollback on the Pi. Nothing was touched on the live Pi or
+in `/data`; no live budget was deleted or reset in testing
+(temp data dirs and test budgets only). the maintainer's final budget
+id `<budget-id>` was not used in any
+test.
+
+**Binary:** v0.1.5, **2,627,288 bytes**, stripped, SHA-256
+`7fa31943cfa3acea26fa0866cead6a8f982e0fddc83a2215eb900f7a41dfc535`,
+ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
+`dist/` reassembled (57 MB total, same layout as v0.1.4 plus
+the new `VERSION` file; packaged service still `--host
+127.0.0.1`).
 
 ## M2.4 addendum (2026-12-09, v0.1.4) — five-area audit fixes
 

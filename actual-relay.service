@@ -12,11 +12,18 @@
 #   internet, and do not change the host back to 0.0.0.0 without
 #   thinking about who can reach it.
 # * Logs go to the journal: `sudo journalctl -u actual-relay -f`.
-# * Restart=always: the Pi is meant to keep this up 24/7.
+# * The Pi Zero W has no real-time clock: after a power cut it boots
+#   with a wrong clock until NTP corrects it, and the relay rejects
+#   syncs more than 5 minutes in the future as `clock-drift`. So the
+#   unit waits for time-sync.target as well as network-online.target
+#   — the relay does not start until the clock is synced (round-2
+#   audit §8, v0.1.5). This can only be proven on the real Pi: pull
+#   power, reboot, and check that syncs work immediately once the
+#   service is up, instead of failing with a clock error.
 [Unit]
 Description=Actual Budget Rust sync relay (M1+M2)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=simple

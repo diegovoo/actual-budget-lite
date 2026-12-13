@@ -15,17 +15,32 @@
 #
 # Run by the systemd timer (actual-relay-backup.timer, daily 03:00),
 # or by hand:  sudo /opt/actual-relay/backup.sh
-# Restore: stop the relay, unpack a backup over /data, start it.
+# Restore: stop the relay, delete stale WAL sidecars, unpack a backup
+# over /data, fix ownership, start it.
 #   sudo systemctl stop actual-relay
+#   sudo rm -f /data/server-files/*.sqlite-wal /data/server-files/*.sqlite-shm \
+#              /data/user-files/*.sqlite-wal /data/user-files/*.sqlite-shm
 #   sudo tar -xzf /data/backups/actual-relay-<stamp>.tar.gz -C /data
 #   sudo chown -R actual:actual /data
 #   sudo systemctl start actual-relay
+# The WAL deletion is ESSENTIAL, not optional: if the relay was not
+# shut down cleanly (crash, power cut — exactly when you most need a
+# restore), a stale account.sqlite-wal survives and SQLite replays it
+# over the restored database, resurrecting budgets created after the
+# backup. Deleting the sidecars makes the restore a true rollback to
+# the backup's point in time (proven by the restore drill in
+# e2e/restore-drill.py, which covers exactly this case: backup, add a
+# budget, SIGKILL leaving a WAL, restore, verify the second budget
+# is gone). Files created after the backup (blobs, group DBs) stay on
+# disk — harmless, the restored registry does not list them. If you
+# want a guaranteed-clean restore instead, move /data aside first
+# (sudo mv /data /data.old) and extract into a fresh empty /data.
 # (The archive is created with `tar -czf ... -C "$WORK" .`, so its
 # entries are relative `server-files/...` and `user-files/...` —
 # extract with `-C /data`, NOT `-C /`, which would wrongly create
 # `/server-files/...` and `/user-files/...` at the filesystem root.
-# Verified by inspecting the archive listing, not by running a
-# restore: `tar -tzf /data/backups/actual-relay-<stamp>.tar.gz`.)
+# Verify the archive first: `tar -tzf
+# /data/backups/actual-relay-<stamp>.tar.gz`.)
 # Backups live on the same SD card, so they protect against
 # accidental deletion/corruption — not against the card itself
 # dying. Copy /data/backups off the Pi (laptop, NAS) for real safety.

@@ -10,14 +10,29 @@
 #   sudo ./install.sh
 #
 # What it does:
-#   1. Copies actual-relay to /opt/actual-relay/actual-relay
-#      (mode 0755, owned by root) and web/ to /opt/actual-relay/web.
+#   1. Stops the relay service itself (so the running binary can be
+#      replaced — no more "Text file busy" from a live run), saves the
+#      currently installed binary as actual-relay.prev and the web
+#      client as web.prev, then copies the new actual-relay to
+#      /opt/actual-relay/actual-relay (mode 0755, owned by root) and
+#      web/ to /opt/actual-relay/web. The .prev copies are the
+#      rollback: if the new version fails its health check, install
+#      restores them and restarts the old version automatically.
 #   2. Creates /data/server-files and /data/user-files (mode 0750,
 #      owned by the `actual` user it creates if missing). Your budget
 #      data lives in /data — never in the install directory.
+#      Install NEVER deletes or overwrites anything under /data, and
+#      never touches the server password (it lives as an Argon2id
+#      hash in /data/server-files/account.sqlite).
 #   3. Installs actual-relay.service (+ a daily 03:00 backup timer
 #      that keeps 7 backups in /data/backups) and starts the relay.
-#   4. Prompts you (interactively, password is not echoed and is not
+#   4. Waits for /health, then compares the reported version with
+#      the VERSION file shipped in this package. On a mismatch — or
+#      if the relay never comes up — it restores actual-relay.prev /
+#      web.prev, restarts, and exits non-zero, loudly. Rollback is
+#      always the whole previous package (binary + web together),
+#      never just the binary.
+#   5. Prompts you (interactively, password is not echoed and is not
 #      written to any file) to set the server password via
 #      POST /account/bootstrap. Skip with Ctrl-C and set it later:
 #      curl -X POST http://localhost:5006/account/bootstrap \
@@ -33,9 +48,78 @@
 # if you really want your budgets gone.
 set -eu
 
-INSTALL_DIR=/opt/actual-relay
-DATA_DIR=/data
+# INSTALL_DIR / DATA_DIR honour env overrides only so the install +
+# rollback logic can be exercised on the build machine by the host
+# test (e2e/install-rollback-test.sh). On the Pi they are unset and
+# the defaults below apply. Same for ACTUAL_SYSTEMD_DIR.
+INSTALL_DIR=${ACTUAL_INSTALL_DIR:-/opt/actual-relay}
+DATA_DIR=${ACTUAL_DATA_DIR:-/data}
+SYSTEMD_DIR=${ACTUAL_SYSTEMD_DIR:-/etc/systemd/system}
 SERVICE_USER=actual
+
+# The version this package is supposed to install, from the VERSION
+# file build.sh writes next to this script (taken from Cargo.toml).
+# Empty if the file is missing (older hand-assembled packages): the
+# version check is then skipped with a warning, not failed.
+EXPECTED_VERSION=""
+if [ -f VERSION ]; then
+  EXPECTED_VERSION=$(cat VERSION)
+fi
+
+# Print the version /health reports, or nothing if the relay does
+# not answer / the reply is not JSON with a version field.
+health_version() {
+  curl -fsS http://127.0.0.1:5006/health 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("version", ""))
+except Exception:
+    print("")
+' 2>/dev/null || true
+}
+
+# Wait up to ~10s for /health to answer. Returns 0 if up, 1 if not.
+wait_for_health() {
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS http://127.0.0.1:5006/health >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Restore the previous binary + web client and restart the service.
+# Returns 0 if a previous version was restored and answers /health,
+# 1 if there was nothing to roll back to (fresh install).
+rollback() {
+  if [ ! -f "$INSTALL_DIR/actual-relay.prev" ]; then
+    echo "ROLLBACK: no actual-relay.prev kept — nothing to roll back to." >&2
+    return 1
+  fi
+  echo "ROLLBACK: restoring the previous version (actual-relay.prev / web.prev) ..." >&2
+  systemctl stop actual-relay || true
+  cp "$INSTALL_DIR/actual-relay.prev" "$INSTALL_DIR/actual-relay"
+  chmod 0755 "$INSTALL_DIR/actual-relay"
+  if [ -d "$INSTALL_DIR/web.prev" ]; then
+    rm -rf "$INSTALL_DIR/web"
+    mv "$INSTALL_DIR/web.prev" "$INSTALL_DIR/web"
+  fi
+  systemctl start actual-relay || systemctl restart actual-relay || true
+  if wait_for_health; then
+    echo "ROLLBACK: previous version is back up: $(curl -fsS http://127.0.0.1:5006/health)" >&2
+    return 0
+  fi
+  echo "ROLLBACK FAILED: even the previous version does not answer /health. Check: sudo journalctl -u actual-relay -n 100" >&2
+  return 1
+}
+
+# Fail the install after attempting a rollback. Always exits 1.
+fail_with_rollback() {
+  echo "ERROR: $1" >&2
+  rollback || true
+  exit 1
+}
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run as root (sudo ./install.sh)" >&2
@@ -55,11 +139,27 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 
 mkdir -p "$INSTALL_DIR" "$DATA_DIR/server-files" "$DATA_DIR/user-files" "$DATA_DIR/backups"
+
+# Stop the relay BEFORE replacing its binary: copying over a
+# running binary fails with "Text file busy". A fresh install has
+# no service yet — the failure is harmless.
+systemctl stop actual-relay || true
+
+# Keep the running version for rollback before overwriting it.
+if [ -f "$INSTALL_DIR/actual-relay" ]; then
+  cp "$INSTALL_DIR/actual-relay" "$INSTALL_DIR/actual-relay.prev"
+  echo "Previous binary kept as $INSTALL_DIR/actual-relay.prev"
+fi
+if [ -d "$INSTALL_DIR/web" ]; then
+  rm -rf "$INSTALL_DIR/web.prev"
+  mv "$INSTALL_DIR/web" "$INSTALL_DIR/web.prev"
+  echo "Previous web client kept as $INSTALL_DIR/web.prev"
+fi
+
 cp actual-relay "$INSTALL_DIR/actual-relay"
 chmod 0755 "$INSTALL_DIR/actual-relay"
 cp backup.sh "$INSTALL_DIR/backup.sh"
 chmod 0755 "$INSTALL_DIR/backup.sh"
-rm -rf "$INSTALL_DIR/web"
 cp -r web "$INSTALL_DIR/web"
 chmod -R a+rX "$INSTALL_DIR/web"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
@@ -68,24 +168,30 @@ chmod 0750 "$DATA_DIR" "$DATA_DIR/server-files" "$DATA_DIR/user-files" "$DATA_DI
 # actual-relay.service. It is reached through Tailscale Serve on
 # this Pi (HTTPS, tailnet only), not directly on :5006.
 
-cp actual-relay.service /etc/systemd/system/actual-relay.service
-cp actual-relay-backup.service actual-relay-backup.timer /etc/systemd/system/
+cp actual-relay.service "$SYSTEMD_DIR/actual-relay.service"
+cp actual-relay-backup.service actual-relay-backup.timer "$SYSTEMD_DIR/"
 systemctl daemon-reload
 systemctl enable --now actual-relay.service
 systemctl enable --now actual-relay-backup.timer
 
 echo "Waiting for the relay to answer /health ..."
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS http://127.0.0.1:5006/health >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
-curl -fsS http://127.0.0.1:5006/health || {
-  echo "ERROR: relay did not come up. Check: sudo journalctl -u actual-relay -n 100" >&2
-  exit 1
-}
+if ! wait_for_health; then
+  fail_with_rollback "relay did not come up after install. Check: sudo journalctl -u actual-relay -n 100"
+fi
 echo "Relay is up: $(curl -fsS http://127.0.0.1:5006/health)"
+
+# Post-install version check: the running relay must report the
+# version this package ships. A mismatch means the old binary is
+# still running (or the wrong package was installed) — roll back.
+if [ -n "$EXPECTED_VERSION" ]; then
+  RUNNING_VERSION=$(health_version)
+  if [ "$RUNNING_VERSION" != "$EXPECTED_VERSION" ]; then
+    fail_with_rollback "version mismatch after install: expected $EXPECTED_VERSION, running relay reports '${RUNNING_VERSION:-<no answer>}'"
+  fi
+  echo "Version check passed: running $RUNNING_VERSION (expected $EXPECTED_VERSION)."
+else
+  echo "WARNING: no VERSION file in this package — skipping the post-install version check." >&2
+fi
 
 # First-run password setup (interactive; skipped if already bootstrapped).
 if curl -fsS http://127.0.0.1:5006/account/needs-bootstrap | grep -q '"bootstrapped":false'; then
@@ -123,6 +229,9 @@ fi
 echo
 echo "Done. The relay listens ONLY on http://127.0.0.1:5006"
 echo "(localhost) — direct http://<pi-ip>:5006 will NOT connect."
+echo "Previous version kept as $INSTALL_DIR/actual-relay.prev"
+echo "(+ web.prev) — a future bad upgrade rolls back to it"
+echo "automatically; reinstalling an old package also works."
 echo "Reach it through Tailscale Serve on this Pi (HTTPS, tailnet"
 echo "only, e.g. https://<tailscale-hostname>), which proxies to"
 echo "http://127.0.0.1:5006. Point the Actual Budget iPhone app at"

@@ -15,7 +15,7 @@
 # After building, the installable package is assembled in dist/:
 #   dist/actual-relay  dist/install.sh  dist/actual-relay.service
 #   dist/actual-relay-backup.service  dist/actual-relay-backup.timer
-#   dist/backup.sh  dist/web/  (+ dist/SHA256SUMS)
+#   dist/backup.sh  dist/VERSION  dist/web/  (+ dist/SHA256SUMS)
 # Copy dist/ to the Pi and run sudo ./install.sh there (see README).
 set -eu
 cd "$(dirname "$0")"
@@ -35,6 +35,9 @@ echo "max glibc needed: $MAX_GLIBC (pin 2.31 OK)"
 rm -rf dist
 mkdir -p dist/web
 cp "$BIN" dist/actual-relay
+# VERSION file: install.sh compares it with /health after install
+# and rolls back on a mismatch (v0.1.5, round-2 audit §10).
+grep '^version' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/' > dist/VERSION
 cp install.sh actual-relay.service actual-relay-backup.service actual-relay-backup.timer backup.sh dist/
 cp -r web/. dist/web/
 chmod +x dist/actual-relay dist/install.sh dist/backup.sh
