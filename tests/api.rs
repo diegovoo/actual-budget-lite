@@ -1040,13 +1040,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.10");
+    assert_eq!(body["relayVersion"], "0.1.11");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.10");
+    assert_eq!(body["version"], "0.1.11");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1631,10 +1631,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.10");
+    assert_eq!(body["relayVersion"], "0.1.11");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.10");
+    assert_eq!(body["version"], "0.1.11");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.
@@ -1848,14 +1848,10 @@ async fn relay_notice_injection_and_openid_reason() {
     // (the web client's error mapper swallows it and the notice
     // script covers the buttons, but other clients/devtools
     // show it). Still an honest 404, never 500.
-    for uri in [
-        "/secret",
-        "/gocardless/status",
-        "/simplefin/status",
-        "/pluggyai/status",
-        "/akahu/status",
-        "/enablebanking/status",
-    ] {
+    // M2.11: the five provider *status* endpoints are stubs now
+    // (see bank_sync_status_stubs); setup/mutation endpoints such
+    // as /secret stay descriptive 404s.
+    for uri in ["/secret", "/gocardless/create-web-token", "/enablebanking/configure"] {
         let (status, body) = call(
             &app,
             json_req("POST", uri, serde_json::json!({})),
@@ -1954,16 +1950,22 @@ async fn relay_notice_injection_and_openid_reason() {
     );
     let on_disk_sw = std::fs::read_to_string("web/sw.js").unwrap();
     assert!(
-        !on_disk_sw.contains("-relay1"),
+        !on_disk_sw.contains("-relay"),
         "web/sw.js on disk must stay untouched"
     );
     assert!(
-        text.contains("-relay1\""),
+        text.contains("-relay2\""),
         "served sw.js must carry the rewritten revision"
     );
-    // Exactly one revision rewritten: served length is the disk
-    // length plus the 7-byte suffix.
-    assert_eq!(text.len(), on_disk_sw.len() + "-relay1".len());
+    // M2.11: immediate-activation snippet appended (the client's
+    // prompt-gated SW update otherwise pins the uninjected
+    // precached index.html on existing installs).
+    assert!(text.contains("self.skipWaiting()"), "sw.js skipWaiting");
+    assert!(text.contains("self.clients.claim()"), "sw.js clients.claim");
+    assert!(
+        text.len() > on_disk_sw.len() + "-relay2".len(),
+        "served sw.js = disk + suffix + activation snippet"
+    );
 
     // Existing static files are served untouched (no injection,
     // no forced no-cache): the favicon is a real file in web/.
@@ -2005,4 +2007,104 @@ async fn relay_notice_transforms_noop_on_unrecognised_client() {
     assert_eq!(text, sw_null);
 
     let _ = std::fs::remove_dir_all(&web_dir);
+}
+
+#[tokio::test]
+async fn bank_sync_status_stubs() {
+    // M2.11 (v0.1.11): the five provider status calls the Bank
+    // Sync settings page makes on load are truthful stubs
+    // (`configured: false`, upstream shape) instead of 404s —
+    // four of the client's status hooks have no try/catch, so
+    // the 404s stacked red internal-error toasts on that page
+    // (the maintainer's v0.1.10 screenshot, 2026-12-13). Setup/link/
+    // mutation endpoints stay descriptive 404s; no credential
+    // is ever accepted.
+    let app = test_app();
+    let providers = [
+        ("/gocardless/status", false),
+        ("/simplefin/status", true),
+        ("/pluggyai/status", true),
+        ("/akahu/status", false),
+        ("/enablebanking/status", false),
+    ];
+
+    // Unauthenticated: 401 token-not-found, like upstream's
+    // validateSessionMiddleware in front of every provider router.
+    for (uri, _) in providers {
+        let (status, body) = call(&app, json_req("POST", uri, serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "POST {uri}: {body}");
+        assert_eq!(body["reason"], "unauthorized", "POST {uri}");
+        assert_eq!(body["details"], "token-not-found", "POST {uri}");
+    }
+
+    let token = bootstrap_and_login(&app).await;
+
+    // Authenticated (client sends X-ACTUAL-TOKEN + JSON {}):
+    // 200, upstream shape. SimpleFIN/Pluggy.ai also carry
+    // `source: null` (their upstream handlers include it).
+    for (uri, with_source) in providers {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-actual-token", &token)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}: {body}");
+        assert_eq!(body["status"], "ok", "POST {uri}");
+        assert_eq!(body["data"]["configured"], false, "POST {uri}");
+        if with_source {
+            assert!(body["data"]["source"].is_null(), "POST {uri}: {body}");
+        } else {
+            assert!(body["data"].get("source").is_none(), "POST {uri}: {body}");
+        }
+        // Trailing slash normalised to the same stub.
+        let (status, body) = call(
+            &app,
+            authed_req("POST", &format!("{uri}/"), &token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "POST {uri}/: {body}");
+        assert_eq!(body["data"]["configured"], false, "POST {uri}/");
+        // Wrong method: JSON 405, never HTML.
+        let (status, body) = call(&app, authed_req("GET", uri, &token)).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "GET {uri}: {body}");
+        assert_eq!(body["reason"], "method-not-allowed", "GET {uri}");
+    }
+
+    // Bad token: still 401, stub does not leak status.
+    let (status, body) = call(
+        &app,
+        authed_req("POST", "/gocardless/status", "not-a-real-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    // Setup/link/mutation endpoints remain descriptive 404s,
+    // authenticated or not — the stub is status-only.
+    for uri in [
+        "/secret",
+        "/gocardless/create-web-token",
+        "/gocardless/get-banks",
+        "/simplefin/accounts",
+        "/pluggyai/accounts",
+        "/akahu/accounts",
+        "/enablebanking/configure",
+        "/enablebanking/aspsps",
+    ] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-actual-token", &token)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "POST {uri}: {body}");
+        assert_eq!(
+            body["reason"], "bank-sync-not-built-into-this-relay",
+            "POST {uri}"
+        );
+    }
 }

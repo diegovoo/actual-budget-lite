@@ -400,6 +400,84 @@ pub async fn list_api_keys(
     Ok(Json(json!({ "status": "ok", "data": [] })))
 }
 
+/// M2.11 (v0.1.11): bank-sync provider status stubs.
+/// `POST /{gocardless,simplefin,pluggyai,akahu,enablebanking}/status`
+/// — the five calls the Settings → Bank Sync page makes on load
+/// (loot-core `accounts/app.ts` `goCardlessStatus` & friends, via
+/// the `use*Status` hooks). Upstream sync-server answers each with
+/// `{"status":"ok","data":{"configured":<bool>}}` (SimpleFIN and
+/// Pluggy.ai add `"source": "global" | "per-budget-file" | null`);
+/// loot-core's `post()` unwraps `.data` and the hooks read
+/// `.configured`. Four of the five hooks have NO try/catch
+/// (only Enable Banking's does), so when these routes 404'd —
+/// v0.1.10 behaviour — each rejection became an unhandled promise
+/// rejection and the client stacked red "Something internally
+/// went wrong…" toasts on the Bank Sync page (the maintainer's screenshot,
+/// 2026-12-13), even though the cards themselves rendered
+/// "Not configured" correctly.
+///
+/// The relay has no bank sync and no provider credentials, so
+/// `configured: false` (and `source: null`) is simply the truth,
+/// in upstream's exact shape — same pattern as the M2.8
+/// `GET /api-keys` empty-list stub. This is a read/status stub
+/// only: setup/link/mutation endpoints (`POST /secret`,
+/// `/gocardless/create-web-token`, `/enablebanking/configure`, …)
+/// stay descriptive 404s and the click-interception notice still
+/// covers the buttons, so no credential is ever accepted and
+/// nothing pretends a provider could be configured.
+/// Authenticated like upstream (`validateSessionMiddleware` runs
+/// before every provider router; the client sends
+/// `X-ACTUAL-TOKEN`): unauthenticated calls 401 with
+/// `token-not-found`, same as `/account/validate`.
+async fn bank_sync_status(
+    state: &App,
+    headers: &HeaderMap,
+    with_source: bool,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    require_session(state, headers)?;
+    let data = if with_source {
+        json!({ "configured": false, "source": null })
+    } else {
+        json!({ "configured": false })
+    };
+    Ok(Json(json!({ "status": "ok", "data": data })))
+}
+
+pub async fn gocardless_status(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    bank_sync_status(&state, &headers, false).await
+}
+
+pub async fn simplefin_status(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    bank_sync_status(&state, &headers, true).await
+}
+
+pub async fn pluggyai_status(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    bank_sync_status(&state, &headers, true).await
+}
+
+pub async fn akahu_status(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    bank_sync_status(&state, &headers, false).await
+}
+
+pub async fn enablebanking_status(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    bank_sync_status(&state, &headers, false).await
+}
+
 /// M2.8: `GET /relay` — a plain, script-free HTML page saying
 /// what this relay is and what it does not do. Unauthenticated,
 /// like `/health` and `/info`: it contains no secrets, only the
@@ -450,7 +528,7 @@ pub async fn relay_info() -> Html<String> {
 /// needed at upgrade time. It never mutates React-owned DOM; the
 /// toast is its own node appended to `<body>`, outside `#root`.
 const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
-// M2.10, v0.1.10) — served by the
+// M2.10, v0.1.10; M2.11, v0.1.11 status stubs + SW activation) — served by the
 // relay and injected into index.html at serve time. The official
 // web client files on disk are never modified.
 //

@@ -4,6 +4,57 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.11 — 2026-12-13 — Bank Sync page calm + notice reaches existing installs (M2.11)
+
+- the maintainer installed v0.1.10 (health 0.1.10) and reported with a
+  screenshot: Settings → Bank Sync rendered the five provider
+  cards "Not configured" correctly, but stacked red "Something
+  internally went wrong…" toasts appeared and no relay notice
+  showed. Two root causes, both fixed:
+- **Red toasts:** the page calls
+  `POST /{gocardless,simplefin,pluggyai,akahu,enablebanking}/status`
+  on load (loot-core `accounts/app.ts` via the `use*Status`
+  hooks). Four of the five hooks have no try/catch (only Enable
+  Banking's does), so each v0.1.10 descriptive-404 rejection
+  became an unhandled rejection and a red toast. Fix: truthful
+  status stubs, authenticated like upstream
+  (`X-ACTUAL-TOKEN`; unauthenticated → 401 `token-not-found`),
+  upstream shape `{"status":"ok","data":{"configured":false}}`
+  with `"source":null` added for SimpleFIN/Pluggy.ai (their
+  upstream handlers include it). Same pattern as the M2.8
+  `GET /api-keys` empty-list stub. Read/status only —
+  setup/link/mutation endpoints (`/secret`,
+  `/gocardless/create-web-token`, `/enablebanking/configure`,
+  provider `/accounts`, …) stay descriptive 404s, wrong method
+  on a status route is JSON 405, and the click-interception
+  notice still covers the buttons. No bank-sync functionality,
+  no credential is ever accepted.
+- **Notice not loaded:** the client registers its service
+  worker with `registerType:'prompt'`
+  (`browser-preload.js`), so the M2.9 `sw.js` revision rewrite
+  installed a *waiting* worker that activates only when the
+  user accepts the in-app update prompt; the maintainer's browser kept
+  serving the original uninjected precached `index.html`. Fix:
+  served `sw.js` now uses revision suffix `-relay2` and gets
+  an appended activation snippet (`skipWaiting()` on install,
+  `clients.claim()` on activate), appended only when the
+  Workbox precache pattern is recognised — an unrecognised
+  future `sw.js` is still served exactly as built. The new
+  worker activates immediately; the next normal reload serves
+  the injected index. No hard refresh / site-data clear
+  needed. Safe because every hashed bundle is byte-identical
+  to upstream; only `index.html` differs.
+- Tests: 56/56 (22 unit, 26 API incl. new
+  `bank_sync_status_stubs`, 8 sync), clippy 0 warnings, host
+  E2E 65 PASS + restore drill, install-rollback 45/45, QEMU
+  E2E all checks, headless-Chromium Bank Sync check
+  (`e2e/browser-check-banksync.mjs`) 28 PASS covering fresh
+  profile and simulated pre-injection-SW upgrade (old SW
+  active with no notice script → two normal reloads → script
+  loaded, calm page, "Set up"/"Link account" intercepted).
+- Install v0.1.11 over v0.1.10 as usual, then reload the web
+  client normally once or twice.
+
 ## 0.1.10 — 2026-12-12 — full UI sweep, extended notice coverage (M2.10)
 
 - the maintainer asked for every other button not backed by the relay to

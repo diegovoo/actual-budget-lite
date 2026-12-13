@@ -1,6 +1,77 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.11 addendum (2026-12-13, v0.1.11) — Bank Sync page calm + SW activation
+
+**Diagnosis:** the maintainer installed v0.1.10 (health 0.1.10) and sent
+a screenshot of Settings → Bank Sync: five provider cards
+"Not configured" with Set up / Link account buttons, stacked
+red "Something internally went wrong…" toasts, no relay notice.
+(1) Toasts: the page calls
+`POST /{gocardless,simplefin,pluggyai,akahu,enablebanking}/status`
+on load (loot-core `accounts/app.ts` `goCardlessStatus` &c. via
+`useGoCardlessStatus`/`useSimpleFinStatus`/`usePluggyAiStatus`/
+`useAkahuStatus`/`useEnableBankingStatus`). Verified in pinned
+26.12.0 source: four hooks have no try/catch (only Enable
+Banking's does), so each descriptive-404 rejection was an
+unhandled rejection → red toast. The inventory note's earlier
+"cards just stay Not configured" missed the global toast.
+Upstream status handlers all answer
+`{"status":"ok","data":{"configured":<bool>}}` (SimpleFIN and
+Pluggy.ai add `"source"`); loot-core `post()` unwraps `.data`.
+(2) Notice missing: client registers SW with
+`registerType:'prompt'` (`vite.config.mts`,
+`browser-preload.js` `registerSW({immediate:true,
+onNeedRefresh})`); Workbox's worker calls `skipWaiting()` only
+on a `SKIP_WAITING` message, so the M2.9 revision rewrite
+installed a waiting worker and the old worker kept serving the
+uninjected precached `index.html`.
+
+**Fix:** (1) Authenticated status stubs for the five providers:
+`configured:false` (+`source:null` for SimpleFIN/Pluggy.ai),
+401 `token-not-found` unauthenticated, JSON 405 on wrong
+method, trailing slash normalised; setup/link/mutation
+endpoints unchanged descriptive 404s. (2) Served `sw.js`:
+revision suffix `-relay1` → `-relay2` plus appended
+`skipWaiting()`/`clients.claim()` activation snippet, only
+when the precache pattern is recognised (unrecognised `sw.js`
+served as built — existing no-op test still passes).
+
+**Tests:** `cargo test --release`: **56 passed, 0 failed** —
+22 unit (SW rewrite: relay2 suffix, snippet appended once,
+v0.1.10 `-relay1` input upgrades, no-op forms unchanged) +
+26 API (new `bank_sync_status_stubs`: per-provider shape,
+source presence/absence, unauthenticated 401, bad token 401,
+GET 405, trailing slash, mutation endpoints still descriptive
+404; status endpoints removed from the 404 list in
+`relay_notice_injection_and_openid_reason`, SW assertions
+updated; version assertions 0.1.11) + 8 sync. Clippy
+`--release --all-targets`: 0 warnings. Host E2E
+(`e2e/e2e.py`): **65 PASS** (7 new: notice injection, sw.js
+relay2+skipWaiting, five status stubs) ending "Restore drill
+OK". Install-rollback: **45/45**. QEMU E2E (ARM binary):
+**all checks passed**. Headless Chromium
+(`e2e/browser-check-banksync.mjs`, new): **28 PASS** —
+scenario A fresh profile (login, create budget + account,
+Bank Sync page calm, no toasts, no same-origin HTTP ≥400,
+"Set up"/"Link account" show notice, no wizard); scenario B
+upgrade (phase 1 original index/sw served by a static proxy:
+old SW active+controlling, no notice script; phase 2 relay
+serving: two normal reloads → notice script loaded, calm
+page, clicks intercepted; no hard refresh, no SW unregister).
+ARM binary 2,656,344 bytes, max glibc GLIBC_2.30 (2.31 pin
+OK), SHA-256
+`d7cf5daebb8c1408d5e257924fbb884a612d86024bc4cadd6ff75df7d68574c4`.
+`dist/VERSION` = 0.1.11.
+
+**Not verified:** the maintainer's actual browser profile (the upgrade
+scenario is a faithful simulation: original files, real SW
+precache, prompt-gated registration); Spanish labels (English
+matching only, fail-safe); Actuali behaviour on the new status
+stubs (shape is upstream's, authenticated; Actuali does not
+show this page). the maintainer installs v0.1.11 himself and reloads
+the web client normally once or twice.
 
 ## M2.10 addendum (2026-12-12, v0.1.10) — full UI sweep, extended notice coverage
 

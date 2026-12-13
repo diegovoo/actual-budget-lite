@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.10 (M2.10 extended dead-button notice coverage)
+# actual-relay — M1+M2, v0.1.11 (M2.11 Bank Sync page calm: status stubs + SW activation)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -17,9 +17,11 @@ built and packaged, not yet installed; v0.1.4 built and packaged
 built and packaged 2026-12-10, skipped; v0.1.8 built and
 packaged 2026-12-10, installed 2026-12-12 and confirmed working
 with end-to-end encryption on; v0.1.9 built and packaged
-2026-12-12, not yet installed; v0.1.10 built and packaged
-2026-12-12, not yet installed — install v0.1.10 when convenient,
-it includes all of v0.1.9).**
+2026-12-12, superseded; v0.1.10 built and packaged 2026-12-12,
+installed 2026-12-13 (health 0.1.10) — but its Bank Sync page
+stacked red internal-error toasts and the notice script had not
+reached the maintainer's browser; v0.1.11 built and packaged 2026-12-13
+fixes both — install v0.1.11).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so
@@ -389,6 +391,41 @@ on purpose" instead of `not-found` (the web client's bank-sync /
 API-key error mappers swallow reasons; the notice script covers
 those buttons). POST /api-keys stays 405. Includes all of v0.1.9;
 install v0.1.10 instead of v0.1.9.
+
+**M2.11 (2026-12-13, v0.1.11) — Bank Sync page calm + notice
+actually reaches existing installs.** the maintainer installed v0.1.10
+and sent a screenshot: provider cards rendered "Not configured"
+correctly, but stacked red "Something internally went wrong…"
+toasts appeared and no relay notice. Two root causes. (1) The
+page calls `POST /{gocardless,simplefin,pluggyai,akahu,
+enablebanking}/status` on load; four of the client's five
+status hooks have no try/catch (only Enable Banking's does), so
+each descriptive-404 rejection became an unhandled rejection →
+red toast. Fix: truthful status stubs — authenticated,
+upstream shape `{"status":"ok","data":{"configured":false}}`
+(SimpleFIN/Pluggy.ai also `"source":null`), same pattern as the
+M2.8 `/api-keys` empty-list stub. Read/status only: setup/link/
+mutation endpoints (`/secret`, `create-web-token`, `configure`,
+…) stay descriptive 404s and the click notice still covers the
+buttons; no credential is ever accepted. (2) The notice script
+had not loaded: the client registers its service worker with
+`registerType:'prompt'`, so the M2.9 revision rewrite installed
+a *waiting* worker that only activates if the user accepts the
+in-app update prompt — until then the old worker serves the
+original uninjected precached `index.html`. Fix: served `sw.js`
+now carries revision suffix `-relay2` plus an appended
+`skipWaiting()` + `clients.claim()` activation snippet (only
+when the Workbox precache pattern is recognised, otherwise
+served exactly as built), so the new worker activates
+immediately and the next normal reload serves the injected
+index — no hard refresh or cache clear needed. Safe because
+every hashed bundle is byte-identical to upstream; only
+`index.html` differs (the script tag). Verified in headless
+Chromium, fresh profile and simulated pre-injection-SW upgrade
+(`e2e/browser-check-banksync.mjs`, 28 PASS): calm Bank Sync
+page, no toasts, "Set up"/"Link account" show the notice.
+Install v0.1.11, then reload the web client normally once or
+twice; the notice appears without clearing site data.
 
 ## What M1+M2 does
 

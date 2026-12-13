@@ -41,7 +41,17 @@
 //!   account", "Set up bank sync", "Link bank account", "Edit
 //!   setup", account-header "Bank Sync") after a full UI sweep,
 //!   and gives every unimplemented API segment a descriptive
-//!   "not-built-into-this-relay" 404 reason.
+//!   "not-built-into-this-relay" 404 reason. M2.11, v0.1.11:
+//!   the five bank-sync provider status calls the Bank Sync
+//!   settings page makes on load are stubbed truthfully
+//!   (`configured: false`, authenticated) — four of the client's
+//!   status hooks have no error handling, so the v0.1.10 404s
+//!   stacked red internal-error toasts on that page — and the
+//!   served `sw.js` now also activates immediately
+//!   (skipWaiting + clients.claim, revision suffix `-relay2`),
+//!   because the client's prompt-gated service-worker update
+//!   meant existing installs kept serving the uninjected
+//!   precached index.html and never saw the notice.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
 //!   `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
 //!   for `application/encrypted-file` uploads — upstream's
@@ -131,6 +141,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/relay", get(handlers::relay_info))
         .route("/relay-notice.js", get(handlers::relay_notice_js))
         .route("/api-keys", get(handlers::list_api_keys))
+        // M2.11: bank-sync provider status stubs (read-only,
+        // authenticated, `configured: false`) so the Bank Sync
+        // settings page loads calmly instead of stacking red
+        // internal-error toasts. Setup/link/mutation routes under
+        // these segments stay descriptive 404s (fallback_handler).
+        .route("/gocardless/status", post(handlers::gocardless_status))
+        .route("/simplefin/status", post(handlers::simplefin_status))
+        .route("/pluggyai/status", post(handlers::pluggyai_status))
+        .route("/akahu/status", post(handlers::akahu_status))
+        .route(
+            "/enablebanking/status",
+            post(handlers::enablebanking_status),
+        )
         .route("/admin/owner-created", get(handlers::owner_created))
         .route("/admin/owner-created/", get(handlers::owner_created))
         .route("/account/needs-bootstrap", get(handlers::needs_bootstrap))
@@ -406,16 +429,43 @@ fn inject_notice_script(index_html: &str) -> String {
 /// M2.9: append a relay suffix to the `index.html` precache
 /// revision inside Workbox's `sw.js`
 /// (`{url:"index.html",revision:"4f4d…"}` →
-/// `revision:"4f4d…-relay1"`), so existing installs treat the
+/// `revision:"4f4d…-relay2"`), so existing installs treat the
 /// precached index as changed and refetch it — through the relay,
 /// so injected. Deterministic; no-op if the pattern is absent
-/// (e.g. `revision:null`, a different precache format) or the
-/// suffix is already there. In the no-op case existing installs
-/// simply pick the injection up at the next client upgrade, when
-/// `sw.js` changes naturally.
+/// (e.g. `revision:null`, a different precache format). In the
+/// no-op case existing installs simply pick the injection up at
+/// the next client upgrade, when `sw.js` changes naturally.
+///
+/// M2.11: the suffix moved `-relay1` → `-relay2` AND a small
+/// activation snippet is appended, because the revision rewrite
+/// alone did not reach the maintainer's browser: the client registers the
+/// service worker with `registerType: 'prompt'`
+/// (`browser-preload.js` `registerSW({immediate:true,
+/// onNeedRefresh})`), so a changed `sw.js` installs a *waiting*
+/// worker that only activates when the user accepts the in-app
+/// update prompt (Workbox's generated worker calls
+/// `skipWaiting()` only on a `SKIP_WAITING` message). Until then
+/// the old worker keeps serving the original, uninjected
+/// precached `index.html` — exactly what the maintainer saw on v0.1.10
+/// (Bank Sync page, no notice). The appended listeners make the
+/// new worker activate and claim clients immediately on install;
+/// the next navigation/reload then serves the injected index
+/// from the refreshed precache. This is safe here because the
+/// only precache entry whose content differs from upstream is
+/// `index.html` (the script tag) — every hashed bundle is
+/// byte-identical, so no mixed-version asset set can result.
+/// The snippet is appended only when the precache pattern was
+/// recognised (same condition as the revision rewrite), so an
+/// unrecognised future `sw.js` is still served exactly as built.
 fn rewrite_sw_index_revision(sw_js: &str) -> String {
     const NEEDLE: &str = "index.html\",revision:\"";
-    const SUFFIX: &str = "-relay1";
+    const SUFFIX: &str = "-relay2";
+    const ACTIVATION: &str = "\n// actual-relay: activate immediately so the \
+        injected index.html is picked up without waiting for the \
+        client's update prompt (see relay README, M2.11).\n\
+        self.addEventListener('install',function(){self.skipWaiting();});\n\
+        self.addEventListener('activate',function(e){\
+        e.waitUntil(self.clients.claim());});\n";
     let Some(start) = sw_js.find(NEEDLE) else {
         return sw_js.to_string();
     };
@@ -424,13 +474,17 @@ fn rewrite_sw_index_revision(sw_js: &str) -> String {
         return sw_js.to_string();
     };
     let rev_end = rev_start + rev_len;
+    let mut out = String::with_capacity(sw_js.len() + SUFFIX.len() + ACTIVATION.len());
     if sw_js[rev_start..rev_end].ends_with(SUFFIX) {
-        return sw_js.to_string();
+        out.push_str(sw_js);
+    } else {
+        out.push_str(&sw_js[..rev_end]);
+        out.push_str(SUFFIX);
+        out.push_str(&sw_js[rev_end..]);
     }
-    let mut out = String::with_capacity(sw_js.len() + SUFFIX.len());
-    out.push_str(&sw_js[..rev_end]);
-    out.push_str(SUFFIX);
-    out.push_str(&sw_js[rev_end..]);
+    if !out.contains("actual-relay: activate immediately") {
+        out.push_str(ACTIVATION);
+    }
     out
 }
 
@@ -461,11 +515,20 @@ mod tests {
                   {url:\"index.html\",revision:\"4f4d77de\"},\
                   {url:\"favicon.ico\",revision:\"105b\"}])";
         let out = rewrite_sw_index_revision(sw);
-        assert!(out.contains("index.html\",revision:\"4f4d77de-relay1\""));
+        assert!(out.contains("index.html\",revision:\"4f4d77de-relay2\""));
         // Other revisions untouched, and idempotent.
         assert!(out.contains("manifest.webmanifest\",revision:\"48f0\""));
         assert!(out.contains("favicon.ico\",revision:\"105b\""));
+        // M2.11: immediate-activation snippet appended exactly once.
+        assert!(out.contains("self.skipWaiting()"));
+        assert!(out.contains("self.clients.claim()"));
         assert_eq!(rewrite_sw_index_revision(&out), out);
+        // A v0.1.10-served sw.js (-relay1, no snippet) upgrades:
+        // suffix bumped and snippet appended.
+        let old = sw.replace("4f4d77de", "4f4d77de-relay1");
+        let upgraded = rewrite_sw_index_revision(&old);
+        assert!(upgraded.contains("4f4d77de-relay1-relay2"));
+        assert!(upgraded.contains("self.skipWaiting()"));
     }
 
     #[test]
