@@ -1,54 +1,65 @@
 #!/bin/sh
-# Rebuild the ARMv6 release binary for the Pi Zero W, from this directory.
-# Run on the BUILD machine (not the Pi). Requires:
-#   * Rust 1.100+ with the arm-unknown-linux-gnueabihf stdlib
-#     (rustup: rustup target add arm-unknown-linux-gnueabihf)
-#   * cargo-zigbuild 0.24.x and zig 0.18.0-dev on PATH
-#     (cargo install cargo-zigbuild; zig in ~/workspace/.tools/)
-#   * The `.2.31` suffix pins glibc 2.31 (Raspberry Pi OS Bullseye),
-#     which also runs on Bookworm (2.36+). A binary linked against a
-#     newer glibc than the Pi has will refuse to start — pinning is
-#     essential (spec §7, risk 9).
-#   * protoc for the build script (build.rs falls back to
-#     ~/workspace/.tools/protoc/bin/protoc if PROTOC is unset).
+# Build actual-relay and assemble an installable package in dist/.
 #
-# After building, the installable package is assembled in dist/:
-#   dist/actual-relay  dist/install.sh  dist/actual-relay.service
-#   dist/actual-relay-backup.service  dist/actual-relay-backup.timer
-#   dist/backup.sh  dist/VERSION  dist/web/  (+ dist/SHA256SUMS)
-# Copy dist/ to the Pi and run sudo ./install.sh there (see README).
+#   ./build.sh                 # native build for this machine
+#   TARGET=arm-unknown-linux-gnueabihf ./build.sh   # Pi Zero W (ARMv6)
+#   TARGET=aarch64-unknown-linux-gnu ./build.sh     # 64-bit ARM
+#   TARGET=x86_64-unknown-linux-gnu ./build.sh      # 64-bit x86
+#
+# Cross builds use cargo-zigbuild (cargo install cargo-zigbuild,
+# plus zig on PATH) and pin glibc 2.31 so binaries run on older
+# distros (Raspberry Pi OS Bullseye and newer). Native builds use
+# plain cargo. Requires protoc (apt install protobuf-compiler).
+#
+# Package layout: dist/actual-relay, dist/install.sh, dist/backup.sh,
+# dist/*.service, dist/*.timer, dist/VERSION, dist/SHA256SUMS and
+# dist/web/ if a web/ directory exists here (see
+# scripts/fetch-web-client.sh; mobile-only installs don't need it).
+# Copy dist/ to the target machine and run sudo ./install.sh there.
 set -eu
 cd "$(dirname "$0")"
-export PATH="$HOME/.cargo/bin:$HOME/workspace/.tools/zig-x86_64-linux-0.18.0-dev.1452+1261d08ff:$PATH"
-cargo zigbuild --release --target arm-unknown-linux-gnueabihf.2.31 "$@"
-BIN=target/arm-unknown-linux-gnueabihf/release/actual-relay
-ls -l "$BIN"
-file "$BIN"
-readelf -h "$BIN" | grep -E 'Machine|Entry'
-# Sanity: no symbol may need glibc newer than the 2.31 pin.
-MAX_GLIBC=$(readelf -V "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
-if [ "$(printf 'GLIBC_2.31\n%s\n' "$MAX_GLIBC" | sort -V | tail -n 1)" != "GLIBC_2.31" ]; then
-  echo "ERROR: binary needs $MAX_GLIBC (newer than the 2.31 pin)" >&2
-  exit 1
+TARGET=${TARGET:-}
+GLIBC=${GLIBC:-2.31}
+
+if [ -n "$TARGET" ]; then
+  cargo zigbuild --release --target "$TARGET.$GLIBC" "$@"
+  BIN="target/$TARGET/release/actual-relay"
+else
+  cargo build --release "$@"
+  BIN="target/release/actual-relay"
 fi
-echo "max glibc needed: $MAX_GLIBC (pin 2.31 OK)"
-# M2.6 (round-3 audit §4): assemble into dist.new/ and swap it in
-# on success, instead of `rm -rf dist` first. If the build fails
-# after the old `rm`, the previous package was gone from the build
-# machine; now a failed build leaves the last good dist/ untouched.
+ls -l "$BIN"
+file "$BIN" || true
+if command -v readelf >/dev/null 2>&1; then
+  MAX_GLIBC=$(readelf -V "$BIN" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 || true)
+  [ -n "$MAX_GLIBC" ] && echo "max glibc needed: $MAX_GLIBC"
+  if [ -n "$TARGET" ] && [ -n "$MAX_GLIBC" ] && \
+     [ "$(printf 'GLIBC_%s\n%s\n' "$GLIBC" "$MAX_GLIBC" | sort -V | tail -n 1)" != "GLIBC_$GLIBC" ]; then
+    echo "ERROR: binary needs $MAX_GLIBC (newer than the $GLIBC pin)" >&2
+    exit 1
+  fi
+fi
+
+# Assemble into dist.new/ and swap, so a failed build leaves the
+# last good dist/ untouched.
 rm -rf dist.new dist.old
-mkdir -p dist.new/web
+mkdir -p dist.new
 cp "$BIN" dist.new/actual-relay
-# VERSION file: install.sh compares it with /health after install
-# and rolls back on a mismatch (v0.1.5, round-2 audit §10).
 grep '^version' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/' > dist.new/VERSION
-cp install.sh actual-relay.service actual-relay-backup.service actual-relay-backup.timer backup.sh dist.new/
-cp -r web/. dist.new/web/
+cp install.sh actual-relay.service actual-relay-backup.service \
+   actual-relay-backup.timer backup.sh dist.new/
+if [ -d web ]; then
+  mkdir -p dist.new/web
+  cp -r web/. dist.new/web/
+else
+  echo "NOTE: no web/ directory — packaging without the web client" >&2
+  echo "      (mobile clients still work; see scripts/fetch-web-client.sh)" >&2
+fi
 chmod +x dist.new/actual-relay dist.new/install.sh dist.new/backup.sh
 (cd dist.new && sha256sum actual-relay > SHA256SUMS)
 mv dist dist.old 2>/dev/null || true
 mv dist.new dist
 rm -rf dist.old
 echo "dist/ package:"
-ls -l dist dist/web | head -30
+ls -l dist
 cat dist/SHA256SUMS

@@ -8,6 +8,7 @@ After=actual-relay.service
 Type=oneshot
 User=actual
 Group=actual
+Environment=ACTUAL_DATA_DIR=/data
 ExecStart=/opt/actual-relay/backup.sh
 # The backup script only writes to /data/backups.
 ProtectSystem=strict

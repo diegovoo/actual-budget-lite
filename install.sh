@@ -1,13 +1,20 @@
 #!/bin/sh
-# Install the Actual Budget Rust relay (M1+M2) on a Raspberry Pi Zero W.
+# Install the Actual Budget Lite relay on any Linux machine with systemd
+# (tested on a Raspberry Pi Zero W; x86_64 and aarch64 work the same).
 #
-# Run this ON THE PI, as a user with sudo, from the directory that
-# contains this script, the prebuilt `actual-relay` binary and `web/`:
+# Run this ON THE TARGET MACHINE, as a user with sudo, from the
+# directory that contains this script and the prebuilt
+# `actual-relay` binary (web/ optional — mobile-only installs
+# don't need the web client):
 #
-#   scp -r . pi@<pi-host>:~/actual-relay-pkg
-#   ssh pi@<pi-host>
+#   scp -r . <host>:~/actual-relay-pkg
+#   ssh <host>
 #   cd ~/actual-relay-pkg
 #   sudo ./install.sh
+#
+# Overrides (defaults shown): ACTUAL_INSTALL_DIR=/opt/actual-relay
+# ACTUAL_DATA_DIR=/data ACTUAL_SERVICE_USER=${ACTUAL_SERVICE_USER:-actual}
+# ACTUAL_SYSTEMD_DIR=/etc/systemd/system
 #
 # What it does:
 #   1. Stops the relay service itself (so the running binary can be
@@ -20,7 +27,7 @@
 #      rollback: if the new version fails at any step, install
 #      restores them and restarts the old version automatically.
 #      Every critical step is guarded (`|| fail_with_rollback`),
-#      because POSIX sh (dash, which /bin/sh is on the Pi) has no
+#      because POSIX sh (dash, which /bin/sh is on this machine) has no
 #      ERR trap — an unguarded failure under `set -e` would exit
 #      with the relay stopped and a partial install, and no
 #      rollback. The guards cover: saving the .prev copies,
@@ -53,7 +60,7 @@
 #        -H 'Content-Type: application/json' \
 #        -d '{"password": "a-long-password"}'
 #      The password is stored only as an Argon2id hash in
-#      /data/server-files/account.sqlite, on the Pi. Nobody else
+#      /data/server-files/account.sqlite, on this machine. Nobody else
 #      (including Muse) sees it. A failed bootstrap here does NOT
 #      roll back — the install is already verified good by then.
 #
@@ -70,7 +77,7 @@ set -eu
 INSTALL_DIR=${ACTUAL_INSTALL_DIR:-/opt/actual-relay}
 DATA_DIR=${ACTUAL_DATA_DIR:-/data}
 SYSTEMD_DIR=${ACTUAL_SYSTEMD_DIR:-/etc/systemd/system}
-SERVICE_USER=actual
+SERVICE_USER=${ACTUAL_SERVICE_USER:-actual}
 
 # The version this package is supposed to install, from the VERSION
 # file build.sh writes next to this script (taken from Cargo.toml).
@@ -200,11 +207,26 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-# The binary must be the ARMv6 build: refuse an x86_64 binary early.
-if ! file actual-relay | grep -qi 'ARM'; then
-  echo "ERROR: ./actual-relay does not look like an ARM binary:" >&2
-  file actual-relay >&2
-  echo "Rebuild with: cargo zigbuild --release --target arm-unknown-linux-gnueabihf.2.31" >&2
+# Refuse a binary built for the wrong CPU early, with a clear
+# message, instead of a cryptic exec failure from systemd.
+MACHINE=$(uname -m)
+BIN_DESC=$(file actual-relay 2>/dev/null || echo unknown)
+case "$MACHINE" in
+  x86_64)          WANT='x86-64' ;;
+  aarch64|arm64)   WANT='ARM aarch64' ;;
+  armv6l|armv7l)   WANT='ARM,' ;;
+  *)               WANT='' ;;
+esac
+if [ -n "$WANT" ] && ! printf '%s' "$BIN_DESC" | grep -qi "$WANT"; then
+  echo "ERROR: ./actual-relay does not match this machine ($MACHINE):" >&2
+  echo "  $BIN_DESC" >&2
+  echo "Download/build the package for $MACHINE (see INSTALL.md)." >&2
+  exit 1
+fi
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "ERROR: systemd (systemctl) not found. This installer sets up" >&2
+  echo "a systemd service; without systemd, run the binary directly:" >&2
+  echo "  ./actual-relay --data-dir ./data --web-dir ./web --host 127.0.0.1" >&2
   exit 1
 fi
 
@@ -269,10 +291,17 @@ cp backup.sh "$INSTALL_DIR/backup.sh" \
   || fail_with_rollback "failed to copy backup.sh"
 chmod 0755 "$INSTALL_DIR/backup.sh" \
   || fail_with_rollback "failed to chmod backup.sh"
-cp -r web "$INSTALL_DIR/web" \
-  || fail_with_rollback "failed to copy the new web client"
-chmod -R a+rX "$INSTALL_DIR/web" \
-  || fail_with_rollback "failed to chmod the new web client"
+if [ -d web ]; then
+  cp -r web "$INSTALL_DIR/web" \
+    || fail_with_rollback "failed to copy the new web client"
+  chmod -R a+rX "$INSTALL_DIR/web" \
+    || fail_with_rollback "failed to chmod the new web client"
+else
+  mkdir -p "$INSTALL_DIR/web" \
+    || fail_with_rollback "failed to create the web directory"
+  echo "NOTE: no web/ in this package — relay will sync mobile" >&2
+  echo "clients only. Add the web client later (INSTALL.md)." >&2
+fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" \
   || fail_with_rollback "failed to chown $DATA_DIR"
 chmod 0750 "$DATA_DIR" "$DATA_DIR/server-files" "$DATA_DIR/user-files" "$DATA_DIR/backups" \
@@ -281,10 +310,16 @@ chmod 0750 "$DATA_DIR" "$DATA_DIR/server-files" "$DATA_DIR/user-files" "$DATA_DI
 # actual-relay.service. It is reached through Tailscale Serve on
 # this Pi (HTTPS, tailnet only), not directly on :5006.
 
-cp actual-relay.service "$SYSTEMD_DIR/actual-relay.service" \
-  || fail_with_rollback "failed to copy actual-relay.service"
-cp actual-relay-backup.service actual-relay-backup.timer "$SYSTEMD_DIR/" \
-  || fail_with_rollback "failed to copy the backup service/timer"
+# Template the units for the chosen install/data dirs and user
+# (defaults reproduce the shipped files exactly).
+for unit in actual-relay.service actual-relay-backup.service actual-relay-backup.timer; do
+  sed -e "s|/opt/actual-relay|$INSTALL_DIR|g" \
+      -e "s|/data|$DATA_DIR|g" \
+      -e "s|^User=actual|User=$SERVICE_USER|" \
+      -e "s|^Group=actual|Group=$SERVICE_USER|" \
+      "$unit" > "$SYSTEMD_DIR/$unit" \
+    || fail_with_rollback "failed to install $unit"
+done
 
 # v0.1.7 (round-4 audit R4-M1): the Pi has no RTC, and
 # `time-sync.target` alone does NOT wait for a synced clock — it
@@ -339,7 +374,7 @@ fi
 if curl -fsS http://127.0.0.1:5006/account/needs-bootstrap | grep -q '"bootstrapped":false'; then
   echo
   echo "No server password is set yet. Choose one now (min. 8 characters)."
-  echo "It will be stored only as an Argon2id hash on this Pi."
+  echo "It will be stored only as an Argon2id hash on this machine."
   stty -echo 2>/dev/null || true
   printf 'Server password: '
   read -r PASSWORD
@@ -370,12 +405,12 @@ fi
 
 echo
 echo "Done. The relay listens ONLY on http://127.0.0.1:5006"
-echo "(localhost) — direct http://<pi-ip>:5006 will NOT connect."
+echo "(localhost) — direct http://<this-host>:5006 will NOT connect."
 echo "Previous version kept as $INSTALL_DIR/actual-relay.prev"
 echo "(+ web.prev, service/timer/backup.sh .prev) — a future bad"
 echo "upgrade rolls back to it automatically; reinstalling an old"
 echo "package also works."
-echo "Reach it through Tailscale Serve on this Pi (HTTPS, tailnet"
+echo "Reach it through Tailscale Serve on this machine (HTTPS, tailnet"
 echo "only, e.g. https://<tailscale-hostname>), which proxies to"
 echo "http://127.0.0.1:5006. Point the Actual Budget iPhone app at"
 echo "that Serve URL and log in with your server password."
@@ -384,6 +419,6 @@ echo "Useful commands:"
 echo "  sudo systemctl status actual-relay"
 echo "  sudo journalctl -u actual-relay -f"
 echo "  curl http://127.0.0.1:5006/health"
-echo "  sudo /opt/actual-relay/backup.sh   (manual backup; automatic daily 03:00)"
+echo "  sudo $INSTALL_DIR/backup.sh   (manual backup; automatic daily 03:00)"
 echo
 echo "Do NOT port-forward 5006 on your router."

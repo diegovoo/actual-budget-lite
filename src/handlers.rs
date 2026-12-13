@@ -339,7 +339,7 @@ pub async fn health() -> Json<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "milestone": "M1+M2",
         "sync": "implemented",
-        "target": "armv6",
+        "target": std::env::consts::ARCH,
     }))
 }
 

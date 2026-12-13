@@ -85,8 +85,11 @@ will not work anyway.
 
 ## Install
 
-See **[INSTALL.md](INSTALL.md)** — build from source, obtain the
-web client, install the systemd service, put HTTPS in front.
+See **[INSTALL.md](INSTALL.md)**. Short version: download the
+prebuilt package for your CPU (x86_64 / aarch64 / ARMv6) from
+[Releases](https://github.com/diegovoo/actual-budget-lite/releases),
+`sudo ./install.sh`, put HTTPS in front. Building from source
+and adding the web client are one command each.
 
 ## Development
 
