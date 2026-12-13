@@ -426,15 +426,49 @@ pub async fn list_api_keys(
 /// covers the buttons, so no credential is ever accepted and
 /// nothing pretends a provider could be configured.
 /// Authenticated like upstream (`validateSessionMiddleware` runs
-/// before every provider router; the client sends
-/// `X-ACTUAL-TOKEN`): unauthenticated calls 401 with
-/// `token-not-found`, same as `/account/validate`.
+/// before every provider router): unauthenticated calls 401 with
+/// `token-not-found`, same as `/account/validate`. M2.13:
+/// token accepted from header or JSON body (see below).
 async fn bank_sync_status(
     state: &App,
     headers: &HeaderMap,
+    body: &Bytes,
+    provider: &'static str,
     with_source: bool,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    require_session(state, headers)?;
+    // M2.13 (v0.1.13): accept the session token from the JSON body
+    // as well as the header, exactly like upstream
+    // `validateSession` (`let { token } = req.body || {}; if
+    // (!token) token = req.headers['x-actual-token']`). Verified
+    // 2026-12-13 against pinned client source
+    // (loot-core `server/accounts/app.ts` goCardlessStatus &
+    // friends + `server/post.ts`): the 26.12.0 web client sends
+    // `X-ACTUAL-TOKEN` header with body `{}` for all five status
+    // calls. Accepting a body token too is harmless (same session
+    // validation either way) and covers other/newer clients that
+    // post `{ token, ... }` like loot-core's cloud-storage calls.
+    // Empty/missing/non-JSON bodies are tolerated: token = None.
+    #[derive(Deserialize)]
+    struct StatusBody {
+        token: Option<String>,
+    }
+    let body_token = serde_json::from_slice::<StatusBody>(body)
+        .ok()
+        .and_then(|b| b.token);
+    if let Err(e) =
+        require_session_with_body_token(state, headers, body_token.as_deref())
+    {
+        // Diagnostic only (never log token values): if the maintainer's
+        // remaining toast is a 401 here, the journal now says so
+        // and shows which auth source the client actually used.
+        tracing::warn!(
+            provider,
+            header_present = headers.contains_key("x-actual-token"),
+            body_token_present = body_token.is_some(),
+            "bank-sync status auth failed"
+        );
+        return Err(e);
+    }
     let data = if with_source {
         json!({ "configured": false, "source": null })
     } else {
@@ -446,36 +480,41 @@ async fn bank_sync_status(
 pub async fn gocardless_status(
     State(state): State<App>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    bank_sync_status(&state, &headers, false).await
+    bank_sync_status(&state, &headers, &body, "gocardless", false).await
 }
 
 pub async fn simplefin_status(
     State(state): State<App>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    bank_sync_status(&state, &headers, true).await
+    bank_sync_status(&state, &headers, &body, "simplefin", true).await
 }
 
 pub async fn pluggyai_status(
     State(state): State<App>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    bank_sync_status(&state, &headers, true).await
+    bank_sync_status(&state, &headers, &body, "pluggyai", true).await
 }
 
 pub async fn akahu_status(
     State(state): State<App>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    bank_sync_status(&state, &headers, false).await
+    bank_sync_status(&state, &headers, &body, "akahu", false).await
 }
 
 pub async fn enablebanking_status(
     State(state): State<App>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    bank_sync_status(&state, &headers, false).await
+    bank_sync_status(&state, &headers, &body, "enablebanking", false).await
 }
 
 /// M2.12 (v0.1.12): `GET /secret/:name` — secret existence

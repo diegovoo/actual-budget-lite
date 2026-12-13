@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.12 (M2.12 full settings sweep verified)
+# actual-relay — M1+M2, v0.1.13 (M2.13 bank-sync status dual-auth)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -24,7 +24,10 @@ reached the maintainer's browser; v0.1.11 built and packaged 2026-12-13
 fixes both, installed 2026-12-13 (health 0.1.11) — one red
 toast remained in the maintainer's screenshot; v0.1.12 built and packaged
 2026-12-13 after a full headless settings sweep (170 checks) —
-install v0.1.12).**
+install v0.1.12; v0.1.12 installed 2026-12-13, toast still
+seen; v0.1.13 built and packaged 2026-12-13 — status stubs
+accept header or body token, auth failures journal-logged —
+install v0.1.13).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so

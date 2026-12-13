@@ -1,6 +1,45 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.13 addendum (2026-12-13, v0.1.13) — status dual-auth
+
+**Hypothesis checked first:** client sends token in JSON body
+for bank-sync status, stubs header-only -> 401 -> toast.
+**Disproved for pinned 26.12.0 web client** from upstream
+source in `upstream-build/actual-26.12.0`: loot-core
+`packages/loot-core/src/server/accounts/app.ts`
+goCardlessStatus (L877), simpleFinStatus (L898),
+pluggyAiStatus (L921), akahuStatus (L944),
+enableBankingStatus (L1047) each
+`post(serverConfig.X_SERVER + '/status', {}, {"X-ACTUAL-TOKEN": userToken})`
+(SimpleFIN/Pluggy.ai add `X-Actual-File-Id`);
+`server/post.ts` post() sends body as given, adds only
+Content-Type. Built asset `web/kcab/kcab.worker.*.js` matches.
+So header-only stubs were correct for this client and headless
+checks were not masking an auth mismatch.
+
+**Change shipped:** five status stubs accept header OR body
+token (`require_session_with_body_token`, upstream
+validateSession parity); empty/missing/non-JSON body tolerated;
+401/405/mutation-404 behaviour unchanged; auth failure logs
+journal warning with provider + auth-source presence (no token
+values). Audit of other stubs: `GET /api-keys`
+(auth/api-keys.ts) and `GET /secret/:name` (checkSecret) are
+header-token in client source — unchanged. Body-token routes
+already dual-auth since v0.1.3.
+
+**Tests:** new body-token-only/invalid/empty-body/header+empty
+cases for all five stubs in `bank_sync_status_stubs`. Cargo
+**56/56**, clippy 0. Host E2E all checks + restore drill OK.
+Install-rollback all checks. QEMU E2E all checks. Headless
+settings sweep **170 PASS, 0 FAIL** (health 0.1.13).
+ARM binary SHA-256 in dist/SHA256SUMS. `dist/VERSION` = 0.1.13.
+
+**Not verified / honest caveat:** the maintainer's toast root cause is
+still not observed. If it persists on v0.1.13, journal warning
+presence/absence + DevTools Network will name the failing
+request; do not ship another blind fix.
 
 ## M2.12 addendum (2026-12-13, v0.1.12) — full settings sweep
 

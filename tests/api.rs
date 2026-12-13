@@ -1040,13 +1040,13 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.12");
+    assert_eq!(body["relayVersion"], "0.1.13");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.12");
+    assert_eq!(body["version"], "0.1.13");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1631,10 +1631,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.12");
+    assert_eq!(body["relayVersion"], "0.1.13");
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.12");
+    assert_eq!(body["version"], "0.1.13");
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.
@@ -2088,6 +2088,45 @@ async fn bank_sync_status_stubs() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // M2.13 (v0.1.13): body-token-only auth (no header) must
+    // also succeed for all five stubs — upstream validateSession
+    // accepts req.body.token first, header second. The pinned
+    // 26.12.0 web client sends the header (verified in loot-core
+    // accounts/app.ts), but other/newer clients post {token}.
+    for (uri, _) in providers {
+        let (status, body) = call(
+            &app,
+            json_req("POST", uri, serde_json::json!({ "token": token })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "body-token POST {uri}: {body}");
+        assert_eq!(body["data"]["configured"], false, "body-token POST {uri}");
+        // Invalid body token, no header: 401.
+        let (status, body) = call(
+            &app,
+            json_req("POST", uri, serde_json::json!({ "token": "nope" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "bad body-token POST {uri}: {body}");
+        assert_eq!(body["details"], "token-not-found", "bad body-token POST {uri}");
+        // Empty body, no header: 401 (not 400).
+        let req = Request::builder()
+            .method("POST").uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::empty()).unwrap();
+        let (status, _body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "empty-body POST {uri}");
+        // Valid header + empty body: 200 (real 26.12.0 client
+        // sends header + {}; empty body must not 400 either).
+        let req = Request::builder()
+            .method("POST").uri(uri)
+            .header("x-actual-token", &token)
+            .header("content-type", "application/json")
+            .body(Body::empty()).unwrap();
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::OK, "header+empty POST {uri}: {body}");
+    }
 
     // Bad token: still 401, stub does not leak status.
     let (status, body) = call(

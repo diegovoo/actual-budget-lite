@@ -4,6 +4,44 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.13 — 2026-12-13 — bank-sync status dual-auth (M2.13)
+
+- the maintainer on v0.1.12 still saw the red toast. Hypothesis (via
+  the maintainer/DeepSeek): client sends token in JSON body, stubs were
+  header-only -> 401. **Verified against pinned 26.12.0 source:
+  hypothesis is WRONG for the web client** — loot-core
+  `server/accounts/app.ts` goCardlessStatus/simpleFinStatus/
+  pluggyAiStatus/akahuStatus/enableBankingStatus all call
+  `post(url, {}, {"X-ACTUAL-TOKEN": userToken})`, and
+  `server/post.ts` adds no token itself. Header-only was correct
+  for this client; that is why headless checks passed.
+- Shipped anyway, as harmless upstream parity: the five status
+  stubs now accept the token from header OR JSON body via
+  `require_session_with_body_token`, exactly like upstream
+  `validateSession` (body first, header fallback). Covers
+  other/newer clients posting `{token, ...}`. Empty/missing/
+  non-JSON body tolerated (no 400). Unauthenticated still 401
+  `token-not-found`; wrong method 405; mutations still
+  descriptive 404; no credential accepted.
+- Auth failures on status stubs now log a journal warning
+  (provider, header/body-token presence — never token values),
+  so if a toast persists the Pi journal names it.
+- Audit: api-keys + secret-check are GET with header token in
+  client source (`auth/api-keys.ts`, accounts/app.ts
+  checkSecret) — header-only correct. Body-token routes
+  (user-get-key, reset, delete, create-key, update-filename,
+  change-password, server-prefs) already dual-auth since v0.1.3.
+- Tests: body-token-only / invalid-body-token / empty-body /
+  header+empty-body for all five stubs. Cargo 56/56, clippy 0,
+  host E2E + restore drill, install-rollback 45/45, QEMU E2E,
+  headless settings sweep 170 PASS 0 FAIL.
+- Install v0.1.13 over v0.1.12 as usual, reload normally twice.
+  If the toast STILL appears: `sudo journalctl -u actual-relay
+  -n 50` right after loading Bank Sync — a "bank-sync status
+  auth failed" line confirms/refutes auth; no such line means
+  the toast is not a status call (check browser DevTools
+  Network for the failing request).
+
 ## 0.1.12 — 2026-12-13 — full settings sweep verified (M2.12)
 
 - the maintainer installed v0.1.11 (health 0.1.11): Bank Sync toast stack
