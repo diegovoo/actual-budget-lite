@@ -1,6 +1,164 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08. Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.2 addendum (2026-12-09, v0.1.2) — Actuali login fix + DeepSeek review fixes
+
+**Diagnosis (Actuali):** v0.1.1 was installed on the Pi (health
+0.1.1, web works on laptop + iPhone) but Actuali
+(azimul-kabir/actuali) still failed: tapping Connect did nothing
+and the password field disappeared, with no error. From Actuali's
+own source (main branch, read 2026-12-09):
+`LoginMethod { method: String, displayName: String?,
+active: Int? }`, `isActive = (active ?? 0) != 0`,
+`passwordLoginActive = availableLoginMethods.contains {
+$0.method == "password" && $0.isActive }`; Connect runs
+`connect()` then `checkLoginMethods()`, and only calls
+`login(password:)` `if passwordLoginActive`, and the password
+field is shown only when `availableLoginMethods.isEmpty ||
+passwordLoginActive || requiresServerPassword`. v0.1.1 returned
+`[{"method":"password"}]` — no `active` — so `isActive` was
+false, login was never attempted, and after the probe the
+non-empty list hid the password field. That matches the maintainer's
+symptom exactly. Actuali's own password-only fallback is
+`LoginMethod(method: "password", displayName: "Password",
+active: 1)`, and loot-core's needs-bootstrap fallback is
+`{method:'password', active:true, displayName:'Password'}`.
+
+**Fix (active flag):** `GET /account/login-methods` and `GET
+/account/needs-bootstrap` now return the full object
+`{"method":"password","displayName":"Password","active":1}` —
+`active` is the JSON integer 1, NOT a boolean (Actuali decodes
+it as `Int?`; a boolean would fail decoding the same way).
+
+**Fixes folded in from a DeepSeek review (same v0.1.2, no
+separate version):**
+1. Trailing-slash normalisation: the router is wrapped in
+tower-http's `NormalizePathLayer::trim_trailing_slash()` OUTSIDE
+the router (`build_service` returns `NormalizePath<Router>`;
+`NormalizedMakeService` in `lib.rs` hands one to each accepted
+connection for `axum::serve`, since `axum::serve` takes a
+make-service, not a plain request service; a `Router::layer`
+would run after matching and would not fix this). Trims a
+trailing slash, preserves `/` and query strings.
+2. API fallback protection: unmatched `/account/*`, `/sync/*`,
+`/admin/*` paths now return 404 JSON
+`{"status":"error","reason":"not-found"}` (known path, wrong
+method → 405 JSON `method-not-allowed` via
+`method_not_allowed_fallback`), never `index.html`. Non-API
+deep links (`/login`, `/budget/<id>`) still serve the SPA.
+3. `GET /account/server-prefs` added (app-compat — upstream
+`app-account.js` has only POST; returns
+`{"status":"ok","data":{"prefs":{}}}`, authenticated; relay
+stores no prefs). POST with a valid prefs object still works;
+POST `{}` still returns 400 `invalid-prefs` (existing behaviour).
+4. `GET /info` added — upstream `app.ts` L156-229 verified
+2026-12-09: `{"build":{"name","description","version"}}` from
+the sync-server package.json; the relay returns the same shape
+with its own Cargo name/description/version. `GET
+/admin/owner-created/` added — upstream `app-admin.js` L60-67
+verified: `res.json(ownerCount > 0)`, bare JSON boolean; the
+relay returns bare `true` (single-user, admin is the owner),
+registered with and without the trailing slash.
+5. `backup.sh` restore fix: the archive is created with
+`tar -czf "$ARCHIVE" -C "$WORK" .`, so entries are relative
+`server-files/...` / `user-files/...`; the restore comment said
+`-C /` (would extract to `/server-files/...`). Now `-C /data`
+(same fix noted in README). Verified by listing a real backup
+archive produced by `backup.sh` (`./server-files/account.sqlite`,
+`./user-files/`) and extracting it to a scratch dir — no restore
+was run.
+6. Service bind host: the packaged `actual-relay.service` now
+says `--host 127.0.0.1` instead of `0.0.0.0`, matching the maintainer's
+live Pi unit. Deployment is Tailscale Serve only:
+`https://<your-host>.ts.net` → `http://127.0.0.1:5006`;
+direct `:5006` does not connect, by design. `install.sh`
+messages updated to match. Nothing was changed on the live Pi
+or in `/data` by this build; the maintainer deploys.
+
+**Tests:** `cargo test --release` **41/41 PASS** (17 unit + 16
+API + 8 sync; was 39/39 — new API tests are
+`login_methods_active_int_info_and_owner_created_m2_2`:
+login-methods `active` is a JSON number equal to 1 and NOT a
+boolean, needs-bootstrap returns the same full method object,
+`/info` `build.version` is `0.1.2`, `/admin/owner-created/`
+returns bare `true`; and
+`trailing_slash_api_fallback_and_get_server_prefs_m2_2`:
+`GET /account/get-user/` with token returns the same body as
+without the slash, without token 401 JSON;
+`/account/login-methods/` 200; `/sync/list-user-files/` 200;
+GET `/account/server-prefs` and `/account/server-prefs/` 200
+`{"status":"ok","data":{"prefs":{}}}`, without token 401;
+POST server-prefs valid 200, `{}` 400 `invalid-prefs`;
+`/account/does-not-exist`, `/sync/does-not-exist` (with and
+without slash) and `/admin/does-not-exist` return 404 JSON, never
+HTML; `GET /account/login` returns 405 JSON
+`method-not-allowed`; `/login/` and `/budget/x/` (with and
+without slash) still serve the SPA `index.html`).
+`cargo clippy --release --all-targets`: **0 warnings**. Host E2E
+(`e2e/e2e.py`): **all checks passed** (unchanged flow). Live
+check against the host binary on port 5007 confirmed:
+login-methods and login-methods/ return `active:1`,
+needs-bootstrap the same full object, `/info`
+`build.version:"0.1.2"`, owner-created/ bare `true`, unknown API
+paths 404 JSON, `/login/` serves the SPA, get-user/ with token
+200, GET server-prefs and server-prefs/ 200, wrong method 405
+JSON, `/health` version `0.1.2`. QEMU E2E was **not** re-run for
+M2.2 (the ARM binary was rebuilt the same way as M1+M2/M2.1; the
+new routes are covered by the unit/API tests, host E2E and the
+live host check).
+
+**Binary:** v0.1.2, **2,622,296 bytes**, stripped, SHA-256
+`971c8934e192fc14fccfc982a0d55a1b4728f484f227c5140d7b3e77d85f3ca9`,
+ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
+`dist/` reassembled (57 MB total, same layout as v0.1.1).
+
+## M2.1 addendum (2026-12-09, v0.1.1) — iPhone-app fix
+
+**Diagnosis (verified by the maintainer with curl, 2026-12-09):** the iPhone
+app calls `GET /account/get-user`. The relay had no such route, so
+the request fell through to the SPA fallback and returned 200
+`text/html` (`index.html`); the app reports that as "the server
+responded with a login page instead of data — it looks like it's
+behind an authentication proxy". `GET /account/validate` and `GET
+/sync/list-user-files` without a token correctly returned 401 JSON.
+
+**Fix:** added `GET /account/get-user` returning exactly the same
+JSON user object as `GET /account/validate`
+(`{"status":"ok","data":{"validated":true,"userName":"","permission":"ADMIN","userId":"admin","displayName":null,"loginMethod":"password","passwordNeedsUpgrade":false,"prefs":{}}}`),
+requiring a valid `X-Actual-Token` (401 JSON `unauthorized`
+without one). Upstream `app-account.js` (master, read 2026-12-09)
+has **no** `/get-user` route — the user object there comes from
+internal `getUserInfo` used by `/validate` — so this is an
+app-only endpoint implemented to the `/validate` shape, not
+claimed as upstream. Also added upstream-verified `GET
+/account/login-methods` (`{"status":"ok","methods":[{"method":"password"}]}`,
+unauthenticated, `app-account.js` L141-147) and `POST
+/account/server-prefs` (admin-only, `{"prefs": {...}}` →
+`{"status":"ok","data":{}}`, missing/non-object prefs → 400
+`invalid-prefs`, `app-account.js` L355-396; the relay stores no
+server prefs, so it is a no-op). SPA fallback for unknown paths
+is unchanged.
+
+**Tests:** `cargo test --release` **39/39 PASS** (17 unit + 14 API +
+8 sync; was 38/38 — the new API test is
+`get_user_login_methods_and_server_prefs_m2_1`: get-user with token
+returns the validate-identical object, without/bogus token returns
+401 JSON and never HTML, login-methods returns
+`[{"method":"password"}]`, server-prefs returns 200 with object
+prefs, 400 `invalid-prefs` without them, 401 without a token).
+`cargo clippy --release --all-targets`: **0 warnings**. Host E2E
+(`e2e/e2e.py`): **all 36 checks passed** (unchanged flow). Live
+check against the host binary on port 5007 confirmed get-user ==
+validate byte-for-byte in JSON, login-methods, and all three
+server-prefs cases. QEMU E2E was **not** re-run for M2.1 (the ARM
+binary was rebuilt the same way as M1+M2; the new routes are
+covered by the unit/API tests and the host E2E).
+
+**Binary:** v0.1.1, **2,615,128 bytes**, stripped, SHA-256
+`374e943eb1ea68d1e8e73d6fb69c7186b8562eb814abc57405362cd95d6389ba`,
+ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
+`dist/` reassembled (57 MB total, same layout as v0.1.0).
 (the only build; the parallel `relay/` build was merged into this
 one on 2026-12-08 and then deleted — see §7 of the M0 report
 history in git, summarised below).
@@ -40,7 +198,7 @@ Rust binary (`actual-relay` 0.1.0, M1+M2) serving on port 5006:
 No bank-sync code/routes/tokens anywhere. No access to the maintainer's
 home server; all tests used fresh, random-bytes test budgets only.
 
-## 1. `cargo test --release` — 38/38 PASS
+## 1. `cargo test --release` — 39/39 PASS (38/38 at M1+M2; +1 M2.1 test, 2026-12-09)
 
 Command: `cargo test --release` (rustc 1.100.1, x86_64);
 `cargo clippy --release --all-targets`: **0 warnings**.

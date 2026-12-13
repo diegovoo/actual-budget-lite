@@ -17,9 +17,15 @@
 # or by hand:  sudo /opt/actual-relay/backup.sh
 # Restore: stop the relay, unpack a backup over /data, start it.
 #   sudo systemctl stop actual-relay
-#   sudo tar -xzf /data/backups/actual-relay-<stamp>.tar.gz -C /
+#   sudo tar -xzf /data/backups/actual-relay-<stamp>.tar.gz -C /data
 #   sudo chown -R actual:actual /data
 #   sudo systemctl start actual-relay
+# (The archive is created with `tar -czf ... -C "$WORK" .`, so its
+# entries are relative `server-files/...` and `user-files/...` —
+# extract with `-C /data`, NOT `-C /`, which would wrongly create
+# `/server-files/...` and `/user-files/...` at the filesystem root.
+# Verified by inspecting the archive listing, not by running a
+# restore: `tar -tzf /data/backups/actual-relay-<stamp>.tar.gz`.)
 # Backups live on the same SD card, so they protect against
 # accidental deletion/corruption — not against the card itself
 # dying. Copy /data/backups off the Pi (laptop, NAS) for real safety.

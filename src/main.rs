@@ -2,7 +2,7 @@
 
 use actual_relay::config::Config;
 use actual_relay::state::AppState;
-use actual_relay::build_router;
+use actual_relay::NormalizedMakeService;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tracing::info;
@@ -35,5 +35,7 @@ async fn main() {
         .expect("invalid listen address");
     let listener = TcpListener::bind(addr).await.expect("failed to bind");
     info!("listening on http://{addr} (LAN/Tailscale only — do not port-forward)");
-    axum::serve(listener, build_router(state)).await.expect("server error");
+    axum::serve(listener, NormalizedMakeService::new(state))
+        .await
+        .expect("server error");
 }

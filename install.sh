@@ -64,8 +64,9 @@ cp -r web "$INSTALL_DIR/web"
 chmod -R a+rX "$INSTALL_DIR/web"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
 chmod 0750 "$DATA_DIR" "$DATA_DIR/server-files" "$DATA_DIR/user-files" "$DATA_DIR/backups"
-# Tailscale (if installed) also needs to read nothing here; the relay
-# only listens on 0.0.0.0:5006 for LAN/Tailscale clients.
+# The relay listens ONLY on 127.0.0.1:5006 (localhost) — see
+# actual-relay.service. It is reached through Tailscale Serve on
+# this Pi (HTTPS, tailnet only), not directly on :5006.
 
 cp actual-relay.service /etc/systemd/system/actual-relay.service
 cp actual-relay-backup.service actual-relay-backup.timer /etc/systemd/system/
@@ -114,20 +115,18 @@ except urllib.error.HTTPError as e:
     raise SystemExit(1)
 '
   unset PASSWORD
-  echo "Password set. Log in from your iPhone at http://<pi-address>:5006"
+  echo "Password set. Log in via Tailscale Serve (see below)."
 else
   echo "A server password is already set — leaving it unchanged."
 fi
 
 echo
-echo "Done. Your relay is at:"
-for ip in $(hostname -I); do
-  echo "  http://$ip:5006"
-done
-echo
-echo "Open that address on your iPhone (same Wi-Fi) and log in with"
-echo "the password you just set. Your budgets sync from the official"
-echo "Actual Budget iPhone app pointed at this address."
+echo "Done. The relay listens ONLY on http://127.0.0.1:5006"
+echo "(localhost) — direct http://<pi-ip>:5006 will NOT connect."
+echo "Reach it through Tailscale Serve on this Pi (HTTPS, tailnet"
+echo "only, e.g. https://<tailscale-hostname>), which proxies to"
+echo "http://127.0.0.1:5006. Point the Actual Budget iPhone app at"
+echo "that Serve URL and log in with your server password."
 echo
 echo "Useful commands:"
 echo "  sudo systemctl status actual-relay"
@@ -135,6 +134,4 @@ echo "  sudo journalctl -u actual-relay -f"
 echo "  curl http://127.0.0.1:5006/health"
 echo "  sudo /opt/actual-relay/backup.sh   (manual backup; automatic daily 03:00)"
 echo
-echo "Optional later step — Tailscale (reach the relay away from home):"
-echo "  install Tailscale on the Pi, then open http://<tailscale-ip>:5006."
-echo "  Do NOT port-forward 5006 on your router."
+echo "Do NOT port-forward 5006 on your router."

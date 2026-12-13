@@ -1,4 +1,4 @@
-# actual-relay — M1+M2
+# actual-relay — M1+M2, v0.1.2 (M2.2 Actuali login fix)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -6,9 +6,69 @@ server. It replaces *only* the Node sync server; the official
 web/iPhone clients are reused unchanged, and the budgeting logic
 stays in the clients.
 
-**Status: M1+M2 — sync + hardening done and tested. Not yet run on a
-real Pi, and no real budget has been pointed at it (M3 cutover is a
-separate, explicit step for the maintainer).**
+**Status: M1+M2 — sync + hardening done and tested. Installed and
+running on the maintainer's real Pi Zero W since 2026-12-08 (health check
+`ok`, milestone M1+M2, armv6; v0.1.1 installed 2026-12-09, v0.1.2
+built and packaged, not yet installed); no real budget has been
+pointed at it (M3 cutover is a separate, explicit step for the maintainer).**
+
+**M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
+calls `GET /account/get-user`, which the relay did not have, so
+the request fell through to the SPA fallback and returned 200
+`text/html` (`index.html`). The app reports that as "the server
+responded with a login page instead of data — it looks like it's
+behind an authentication proxy". `GET /account/get-user` now
+returns exactly the same JSON user object as `GET
+/account/validate` (requires a valid `X-Actual-Token`; 401 JSON
+without one). Upstream `app-account.js` (master, read 2026-12-09)
+has **no** `/get-user` route — it is an app-only endpoint, so it
+is implemented to the `/validate` shape, not claimed as upstream.
+M2.1 also adds the upstream-verified `GET /account/login-methods`
+(`{"status":"ok","methods":[{"method":"password"}]}`, unauthenticated,
+`app-account.js` L141-147) and `POST /account/server-prefs`
+(admin-only, `{"prefs": {...}}` → `{"status":"ok","data":{}}`,
+missing/non-object prefs → 400 `invalid-prefs`,
+`app-account.js` L355-396; the relay stores no server prefs, so
+it is a no-op that accepts and discards them).
+
+**M2.2 (2026-12-09, v0.1.2) — Actuali login fix.** v0.1.1 was
+installed on the Pi (health 0.1.1, web works) but Actuali
+(azimul-kabir/actuali, native Swift iOS client) still failed:
+tapping Connect did nothing and the password field disappeared.
+Root cause, from Actuali's own source: its `LoginMethod` decodes
+`active` as `Int?` and `passwordLoginActive` is
+`method == "password" && (active ?? 0) != 0`. v0.1.1 returned
+`[{"method":"password"}]` — no `active` — so `passwordLoginActive`
+was false, `login()` was never called, and once the probe returned
+a non-empty methods list the password field hid. Fix: `GET
+/account/login-methods` and `GET /account/needs-bootstrap` now
+return the full object `{"method":"password","displayName":"Password","active":1}`
+— `active` is the JSON integer 1, NOT a boolean (Actuali's
+`Int?` decoder would reject a boolean the same way). A DeepSeek
+review the same day found four more real issues, all fixed in
+this same v0.1.2 (no separate version): (1) API paths with a
+trailing slash fell through to the SPA fallback and returned HTML
+— the router is now wrapped in tower-http's
+`NormalizePathLayer::trim_trailing_slash()` *outside* the router
+(`build_service`/`NormalizedMakeService` in `lib.rs`), so the
+path is normalised before route matching, query strings
+preserved, `/` preserved; (2) any unmatched `/account/*`,
+`/sync/*` or `/admin/*` path now returns 404 JSON
+`{"status":"error","reason":"not-found"}` (known path, wrong
+method → 405 JSON `method-not-allowed`) instead of `index.html`,
+while non-API deep links (`/login`, `/budget/<id>`) still serve
+the SPA; (3) `GET /account/server-prefs` added (app-compat —
+upstream has only POST; returns
+`{"status":"ok","data":{"prefs":{}}}`, authenticated, relay stores
+no prefs); (4) `GET /info` added (upstream `app.ts` L156-229
+shape `{"build":{"name","description","version"}}`) and `GET
+/admin/owner-created/` added (upstream `app-admin.js` L60-67,
+bare JSON `true`); (5) `backup.sh`'s restore command said
+`tar -xzf … -C /`, which would extract to `/server-files/...` —
+the archive holds relative `server-files/...` entries, so it is
+now `-C /data` (verified by listing a real backup archive);
+(6) the packaged systemd unit now binds `--host 127.0.0.1`
+instead of `0.0.0.0` — see "Deployment" below.
 
 ## What M1+M2 does
 
@@ -18,7 +78,12 @@ separate, explicit step for the maintainer).**
   password setup), `POST /account/login` →
   `{"status":"ok","data":{"token":"<uuid>"}}`,
   `GET /account/validate`, `POST /account/logout`,
-  `POST /account/change-password` (current password always required).
+  `POST /account/change-password` (current password always required),
+  plus (M2.1) `GET /account/get-user` (same object as validate),
+  `GET /account/login-methods`, `GET`/`POST /account/server-prefs`,
+  plus (M2.2) `GET /info`, `GET /admin/owner-created/`.
+  Trailing slashes on API paths are normalised before matching,
+  and unmatched API paths return 404 JSON, never `index.html`.
   Passwords are stored only as Argon2id hashes in
   `/data/server-files/account.sqlite`. Logins are rate-limited
   (5 failed attempts per 15 minutes, matching upstream).
@@ -68,8 +133,10 @@ separate, explicit step for the maintainer).**
 - **Backup:** `backup.sh` (online SQLite backups via python3, then
   a tarball in `/data/backups`, newest 7 kept) runs daily at 03:00
   via `actual-relay-backup.timer`. Restore instructions are in the
-  script's header. Backups live on the same SD card — copy them
-  off the Pi for real safety.
+  script's header — restore with `tar -xzf … -C /data` (the
+  archive holds relative `server-files/...` entries; `-C /`
+  would wrongly extract to the filesystem root). Backups live on
+  the same SD card — copy them off the Pi for real safety.
 - Structured low-volume logging (`tracing`, `RUST_LOG`
   env, default `actual_relay=info`): one line per sync with
   file/group/message counts, warnings for decode failures.
@@ -194,22 +261,32 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 (`arm-unknown-linux-gnueabihf.2.31`). Full evidence:
 `TEST_REPORT.md` (and `../e2e/e2e.py` for the HTTP-level flow).
 
-- `cargo test --release`: **38 passed, 0 failed** — 17 unit tests
+- `cargo test --release`: **41 passed, 0 failed** — 17 unit tests
   (MurmurHash3 vectors, timestamp parse/hash, Merkle trie vs the
   JS oracle, serializeValue, sync-store dedup/atomic-reject/
   encrypted-verbatim, account-DB round-trips, password hash/
-  verify, rate limiter) + 13 API tests (M0 flow incl. sync
+  verify, rate limiter) + 14 API tests (M0 flow incl. sync
   validation, needs-bootstrap, empty password, protected
   endpoints, path traversal, 20 MB limit, real web client served
   with COOP/COEP/CSP, security headers on API responses, SPA
   fallback for deep links, web-client assets incl. wasm content
-  type, change-password, rate limiting)
+  type, change-password, rate limiting, M2.1 get-user /
+  login-methods / server-prefs incl. 401-JSON-never-HTML,
+  M2.2 active=1 integer / `/info` / `/admin/owner-created/`,
+  trailing-slash + API-fallback + GET server-prefs incl.
+  405-JSON and SPA-still-served checks)
   + 8 sync tests (Node-oracle protobuf round-trip incl. exact
   Merkle JSON string, two-client convergence, conflicting edits
   both stored in timestamp order, encrypted-envelope verbatim
   round-trip, validation errors, old-format rejection, reset
   flow, full M2 file-management flow).
   `cargo clippy --release --all-targets`: **0 warnings**.
+  M2.1 live check against the host binary: `GET /account/get-user`
+  with a token returns 200 JSON identical to `/account/validate`;
+  without a token 401 JSON `unauthorized`; `GET
+  /account/login-methods` returns `[{"method":"password"}]`; `POST
+  /account/server-prefs` returns 200 with object prefs, 400
+  `invalid-prefs` without them, 401 without a token.
 - Host E2E (`e2e/e2e.py`, real binary + HTTP): bootstrap, login,
   real web client served (index.html, entry bundle, wasm,
   COOP/COEP/CSP, SPA fallback), upload, sync with the Node-encoded
@@ -233,8 +310,10 @@ Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 - Cross build: `cargo zigbuild --release --target
   arm-unknown-linux-gnueabihf.2.31` — **exit 0**.
   Binary: `target/arm-unknown-linux-gnueabihf/release/actual-relay`
-  (also in `dist/`), **2,604,376 bytes**, stripped, SHA-256
-  `5d0cef1f712b3e69a337395287d81c55eee8fe00a16a2cba8298b0fac6487930`.
+  (also in `dist/`), v0.1.2, **2,622,296 bytes**, stripped, SHA-256
+  `971c8934e192fc14fccfc982a0d55a1b4728f484f227c5140d7b3e77d85f3ca9`
+  (v0.1.1 was 2,615,128 bytes, SHA-256
+  `374e943eb1ea68d1e8e73d6fb69c7186b8562eb814abc57405362cd95d6389ba`).
   Verified with `file`/`readelf`: ELF 32-bit LSB, ARM EABI5,
   interpreter `/lib/ld-linux-armhf.so.3`. Highest glibc symbol
   referenced is **GLIBC_2.30**, below the 2.31 pin — so it should
@@ -278,6 +357,19 @@ cd ~/actual-relay-pkg
 sudo ./install.sh
 ```
 
+**Reinstalling / updating an already-running relay (M2.1 and later):
+stop the service first, or the copy fails with `Text file busy`
+because the running binary cannot be overwritten:**
+
+```sh
+sudo systemctl stop actual-relay
+sudo ./install.sh
+```
+
+Re-running `install.sh` does not touch `/data` or the server
+password — an already-bootstrapped relay keeps its password and
+its budgets.
+
 `install.sh` checks the binary is ARM, creates an `actual` system
 user, copies the binary to `/opt/actual-relay/`, creates
 `/data/server-files`, `/data/user-files` and `/data/backups`,
@@ -292,11 +384,18 @@ curl -X POST http://localhost:5006/account/bootstrap \
   -d '{"password": "a-long-password-you-choose"}'
 ```
 
-Then, from your iPhone (on the same LAN, or via Tailscale if the
-Pi is on your tailnet), open `http://<pi-address>:5006` — the
-installer prints the Pi's addresses at the end. Point the official
-Actual Budget iPhone app at that address and log in. Check the
-service with:
+## Deployment (the maintainer's Pi)
+
+The packaged systemd unit binds **only `127.0.0.1:5006`**
+(localhost). The relay is reached exclusively through **Tailscale
+Serve on the Pi: `https://<your-host>.ts.net`** (HTTPS,
+tailnet only), which proxies to `http://127.0.0.1:5006`. Direct
+`http://<pi-ip>:5006` or `http://<your-host>.ts.net:5006`
+does **not** connect, by design — that is why the maintainer's earlier
+direct-`:5006` curl failed, and it is not a fault. Point the
+Actuali / Actual Budget iPhone app at the Serve URL
+`https://<your-host>.ts.net` and log in. Check the service
+with:
 
 ```sh
 sudo systemctl status actual-relay
@@ -308,12 +407,11 @@ curl http://127.0.0.1:5006/health
 - **Server password** — set at install time (see above); change
   later from the app (Settings → change password) or via
   `POST /account/change-password`.
-- **Pi address** — use the address `install.sh` prints
-  (`http://<pi-ip>:5006`); if your router gives the Pi a new IP,
-  use the new one (or set a static IP / hostname in your router).
-- **Tailscale (optional)** — only if you want to reach the relay
-  away from home: install Tailscale on the Pi, then open
-  `http://<tailscale-ip>:5006`. LAN-only works out of the box.
+- **Pi address / Tailscale Serve** — the relay is only on
+  localhost; the address that matters is the Tailscale Serve URL
+  `https://<your-host>.ts.net` (see "Deployment" above).
+  If Serve is ever reconfigured, point the app at the new Serve
+  URL, never at `:5006` directly.
 
 **Do not port-forward port 5006 to the internet.** The relay is
 single-password auth with no rate limiting beyond login attempts;

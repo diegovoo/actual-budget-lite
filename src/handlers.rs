@@ -15,11 +15,55 @@
 //! * `GET /account/validate` — header `X-Actual-Token`. Success:
 //!   `{"status":"ok","data":{"validated":true,"userName":"","permission":"ADMIN","userId":"admin","displayName":null,"loginMethod":"password","passwordNeedsUpgrade":false,"prefs":{}}}`.
 //!   No/invalid token: HTTP 401 `{"status":"error","reason":"unauthorized"}`.
+//! * `GET /account/get-user` — M2.1: NOT an upstream sync-server route
+//!   (upstream `app-account.js` has no `/get-user` route; the user
+//!   object comes from its internal `getUserInfo` used by `/validate`).
+//!   The iPhone app (Actual Native) calls it, and before M2.1 it fell
+//!   through to the SPA fallback and returned `index.html` (200
+//!   text/html), which the app reports as "the server responded with
+//!   a login page instead of data". It returns exactly the same user
+//!   object as `/account/validate`, and requires a valid
+//!   `X-Actual-Token` (401 JSON without one).
+//! * `GET /account/login-methods` — upstream `app-account.js` L141-147,
+//!   unauthenticated:
+//!   `{"status":"ok","methods":[{"method":"password","displayName":"Password","active":1}]}`.
+//!   M2.2: `active` is the JSON integer 1, NOT a boolean. Actuali
+//!   (azimul-kabir/actuali) decodes it as `Int?` and computes
+//!   `isActive` as `(active ?? 0) != 0`; with `active` missing (v0.1.1)
+//!   it was false, so Actuali never attempted login. Upstream's
+//!   `listLoginMethods` returns DB rows where `active` is an integer,
+//!   and loot-core's password fallback is
+//!   `{method:'password', active:true, displayName:'Password'}` —
+//!   the integer form is what Actuali's Swift decoder accepts.
+//! * `GET /info` — upstream `app.ts` L156-229 (verified 2026-12-09):
+//!   `{"build":{"name":<pkg>,"description":<pkg>,"version":<pkg>}}`,
+//!   read from the sync-server's package.json. The relay returns the
+//!   same shape with its own name/description/version
+//!   (`CARGO_PKG_*`). Actuali's `fetchServerVersion` reads
+//!   `build.version` and treats failure as nil (non-blocking).
+//! * `GET /admin/owner-created/` — upstream `app-admin.js` L60-67
+//!   (verified 2026-12-09): `res.json(ownerCount > 0)` — a bare JSON
+//!   boolean, no `status`/`data` wrapper, no auth check. The relay
+//!   is single-user and its admin is the owner, so it returns bare
+//!   `true`. Actuali only calls it when OpenID is offered (which
+//!   this relay never does) and defaults to true on failure, so
+//!   this is a completeness/app-compat fix. Registered with and
+//!   without the trailing slash.
+//! * `GET /account/server-prefs` (M2.2, app-compat — upstream has
+//!   only POST) — authenticated: `{"status":"ok","data":{"prefs":{}}}`.
+//! * `POST /account/server-prefs` — upstream `app-account.js` L355-396,
+//!   authenticated + admin-only: body `{"prefs": {...}}` (missing or
+//!   non-object prefs → HTTP 400 `invalid-prefs`), success
+//!   `{"status":"ok","data":{}}`. The relay stores no server prefs,
+//!   so this is a no-op that accepts and discards them.
 //! * `POST /account/bootstrap` — body `{"password": "..."}`. Only
 //!   works before a password exists; afterwards HTTP 400
 //!   `{"status":"error","reason":"already-bootstrapped"}`.
 //! * `GET /account/needs-bootstrap` —
-//!   `{"status":"ok","data":{"bootstrapped":bool,"loginMethod":"password","availableLoginMethods":[{"method":"password"}],"multiuser":false}}`.
+//!   `{"status":"ok","data":{"bootstrapped":bool,"loginMethod":"password","availableLoginMethods":[{"method":"password","displayName":"Password","active":1}],"multiuser":false}}`.
+//!   M2.2: the method object is the same full object as
+//!   `/account/login-methods` (see above) — Actuali reads it the
+//!   same way.
 //! * `POST /account/logout` — body `{"token": "..."}` → `{"status":"ok","data":{}}`.
 //! * `POST /account/change-password` — authenticated, body
 //!   `{"password": "<new>", "currentPassword": "<current>"}`. The
@@ -158,7 +202,40 @@ pub async fn health() -> Json<serde_json::Value> {
     }))
 }
 
+// -- info / admin ------------------------------------------------------
+
+/// Upstream `app.ts` L156-229: `{"build":{"name","description","version"}}`
+/// from the sync-server package.json. Same shape here, from Cargo.
+pub async fn info() -> Json<serde_json::Value> {
+    Json(json!({
+        "build": {
+            "name": env!("CARGO_PKG_NAME"),
+            "description": env!("CARGO_PKG_DESCRIPTION"),
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+    }))
+}
+
+/// Upstream `app-admin.js` L60-67: bare JSON boolean `ownerCount > 0`.
+/// The relay is single-user and its admin is the owner, so `true`.
+pub async fn owner_created() -> Json<serde_json::Value> {
+    Json(json!(true))
+}
+
 // -- account -----------------------------------------------------------
+
+/// The password login method, shared by `/account/login-methods` and
+/// `/account/needs-bootstrap`. M2.2: `active` MUST be the JSON integer
+/// 1, not a boolean — Actuali decodes it as `Int?` and `isActive` is
+/// `(active ?? 0) != 0`; a missing/boolean `active` makes Actuali
+/// treat password login as inactive and never attempt login.
+fn password_login_method() -> serde_json::Value {
+    json!({
+        "method": "password",
+        "displayName": "Password",
+        "active": 1,
+    })
+}
 
 #[derive(Deserialize)]
 pub struct PasswordBody {
@@ -174,7 +251,7 @@ pub async fn needs_bootstrap(State(state): State<App>) -> Json<serde_json::Value
         "data": {
             "bootstrapped": bootstrapped,
             "loginMethod": "password",
-            "availableLoginMethods": [{"method": "password"}],
+            "availableLoginMethods": [password_login_method()],
             "multiuser": false,
         },
     }))
@@ -236,6 +313,23 @@ pub async fn login(
     Ok(Json(json!({ "status": "ok", "data": { "token": token } })))
 }
 
+/// The single-user object, shared by `/account/validate` (upstream)
+/// and `/account/get-user` (M2.1, app-only). Matches upstream's
+/// `getUserInfo` shape as returned by `/validate` in
+/// `app-account.js` L417-460.
+fn user_data(user_id: &str) -> serde_json::Value {
+    json!({
+        "validated": true,
+        "userName": "",
+        "permission": "ADMIN",
+        "userId": user_id,
+        "displayName": null,
+        "loginMethod": "password",
+        "passwordNeedsUpgrade": false,
+        "prefs": {},
+    })
+}
+
 pub async fn validate(
     State(state): State<App>,
     headers: HeaderMap,
@@ -243,17 +337,64 @@ pub async fn validate(
     let user_id = require_session(&state, &headers)?;
     Ok(Json(json!({
         "status": "ok",
-        "data": {
-            "validated": true,
-            "userName": "",
-            "permission": "ADMIN",
-            "userId": user_id,
-            "displayName": null,
-            "loginMethod": "password",
-            "passwordNeedsUpgrade": false,
-            "prefs": {},
-        },
+        "data": user_data(&user_id),
     })))
+}
+
+/// M2.1: `GET /account/get-user`. Same user object as `/validate`.
+pub async fn get_user(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    Ok(Json(json!({
+        "status": "ok",
+        "data": user_data(&user_id),
+    })))
+}
+
+/// Upstream `app-account.js` L141-147. Unauthenticated.
+pub async fn login_methods() -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "methods": [password_login_method()],
+    }))
+}
+
+/// M2.2: `GET /account/server-prefs` — app-compat only. Upstream
+/// `app-account.js` has ONLY `POST /server-prefs` (L355-396); there
+/// is no upstream GET. This GET exists so clients that probe for
+/// server prefs get JSON instead of the SPA fallback's `index.html`.
+/// Authenticated (same as POST); the relay stores no server prefs,
+/// so it returns the empty/default prefs:
+/// `{"status":"ok","data":{"prefs":{}}}`.
+pub async fn get_server_prefs(
+    State(state): State<App>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    if user_id != ADMIN_USER_ID {
+        return Err(err(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    Ok(Json(json!({ "status": "ok", "data": { "prefs": {} } })))
+}
+
+/// Upstream `app-account.js` L355-396. Authenticated, admin-only
+/// (the relay's only user is the admin). No-op: the relay stores
+/// no server prefs, it only validates and accepts them.
+pub async fn server_prefs(
+    State(state): State<App>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let user_id = require_session(&state, &headers)?;
+    if user_id != ADMIN_USER_ID {
+        return Err(err(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    if !body.get("prefs").map(|p| p.is_object()).unwrap_or(false) {
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-prefs"));
+    }
+    Ok(Json(json!({ "status": "ok", "data": {} })))
 }
 
 #[derive(Deserialize)]

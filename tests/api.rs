@@ -1,7 +1,7 @@
 //! End-to-end HTTP tests for the relay (M1+M2), run on the host
 //! (no Pi, no network). Uses axum's in-process `oneshot` transport.
 
-use actual_relay::build_router;
+use actual_relay::build_service;
 use actual_relay::config::Config;
 use actual_relay::state::AppState;
 use axum::body::Body;
@@ -11,9 +11,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tower::ServiceExt;
 
+/// The service under test: the router wrapped in the trailing-slash
+/// normalisation layer, exactly as served in production (see lib.rs
+/// `build_service`).
+type TestService = tower_http::normalize_path::NormalizePath<axum::Router>;
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn test_app() -> axum::Router {
+fn test_app() -> TestService {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -32,10 +37,10 @@ fn test_app() -> axum::Router {
         port: 5006,
     };
     let state = AppState::new(config).unwrap();
-    build_router(state)
+    build_service(state)
 }
 
-async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
+async fn call(app: &TestService, req: Request<Body>) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
@@ -63,7 +68,7 @@ fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
 const PASSWORD: &str = "correct horse battery staple";
 
 /// Bootstrap the test app with `PASSWORD` and log in, returning the token.
-async fn bootstrap_and_login(app: &axum::Router) -> String {
+async fn bootstrap_and_login(app: &TestService) -> String {
     let (status, body) = call(
         app,
         json_req("POST", "/account/bootstrap", serde_json::json!({"password": PASSWORD})),
@@ -583,6 +588,379 @@ async fn change_password_flow() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!body["data"]["token"].as_str().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn get_user_login_methods_and_server_prefs_m2_1() {
+    // M2.1: the iPhone app calls GET /account/get-user. Before the
+    // fix it fell through to the SPA fallback and returned 200
+    // text/html (index.html), which the app reports as "the server
+    // responded with a login page instead of data". It must return
+    // the same JSON user object as /account/validate, and 401 JSON
+    // (never HTML) without a token.
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+
+    // With a token: same shape as /account/validate.
+    let (status, body) = call(&app, authed_req("GET", "/account/get-user", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["data"]["validated"], true);
+    assert_eq!(body["data"]["userId"], "admin");
+    assert_eq!(body["data"]["permission"], "ADMIN");
+    assert_eq!(body["data"]["loginMethod"], "password");
+    let (status, validate_body) =
+        call(&app, authed_req("GET", "/account/validate", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{validate_body}");
+    assert_eq!(body["data"], validate_body["data"]);
+
+    // Raw response must be JSON, never text/html.
+    let res = app
+        .clone()
+        .oneshot(authed_req("GET", "/account/get-user", &token))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("application/json"));
+
+    // No token -> 401 JSON, not HTML. Bogus token -> same.
+    for req in [
+        Request::builder()
+            .method("GET")
+            .uri("/account/get-user")
+            .body(Body::empty())
+            .unwrap(),
+        authed_req("GET", "/account/get-user", "not-a-real-token"),
+    ] {
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert!(res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("application/json"));
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["reason"],
+            "unauthorized"
+        );
+        assert!(!text.contains("<html"), "get-user must never return HTML");
+    }
+
+    // GET /account/login-methods: unauthenticated, upstream shape.
+    // M2.2: full method object, `active` is the JSON integer 1.
+    let (status, body) = call(&app, json_req("GET", "/account/login-methods", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    assert_eq!(
+        body["methods"],
+        serde_json::json!([{"method": "password", "displayName": "Password", "active": 1}])
+    );
+
+    // POST /account/server-prefs: no token -> 401.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/server-prefs")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({"prefs": {}})).unwrap(),
+        ))
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // With token + object prefs -> 200 ok (no-op).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/server-prefs")
+        .header("x-actual-token", &token)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({"prefs": {"theme": "dark"}})).unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    // Missing / non-object prefs -> 400 invalid-prefs (upstream).
+    for prefs_body in [serde_json::json!({}), serde_json::json!({"prefs": "nope"})] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/account/server-prefs")
+            .header("x-actual-token", &token)
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&prefs_body).unwrap()))
+            .unwrap();
+        let (status, body) = call(&app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["reason"], "invalid-prefs");
+    }
+}
+
+#[tokio::test]
+async fn login_methods_active_int_info_and_owner_created_m2_2() {
+    // M2.2 (Actuali regression): v0.1.1 returned login-methods as
+    // `[{"method":"password"}]` — no `active`. Actuali decodes
+    // `active` as `Int?` and computes `isActive` as
+    // `(active ?? 0) != 0`, so password login was treated as
+    // inactive, `login()` was never called, and after the probe the
+    // non-empty methods list hid the password field — Connect did
+    // nothing. `active` must be the JSON integer 1, NOT a boolean
+    // (a boolean would fail Actuali's Int decoding the same way).
+    let app = test_app();
+
+    // GET /account/login-methods, unauthenticated.
+    let (status, body) = call(&app, json_req("GET", "/account/login-methods", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let method = &body["methods"][0];
+    assert_eq!(method["method"], "password");
+    assert_eq!(method["displayName"], "Password");
+    // The regression assertion: integer, not bool, not missing.
+    assert!(
+        method["active"].is_number(),
+        "active must be a JSON number, got {}",
+        method["active"]
+    );
+    assert!(
+        !method["active"].is_boolean(),
+        "active must NOT be a JSON boolean"
+    );
+    assert_eq!(method["active"].as_i64(), Some(1));
+    assert_eq!(method["active"].as_u64(), Some(1));
+
+    // GET /account/needs-bootstrap: same full method object.
+    let (status, body) = call(&app, json_req("GET", "/account/needs-bootstrap", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"]["availableLoginMethods"],
+        serde_json::json!([{"method": "password", "displayName": "Password", "active": 1}])
+    );
+
+    // GET /info: upstream shape {"build":{"name","description","version"}}.
+    let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["build"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["build"]["version"], "0.1.2");
+    assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
+
+    // GET /admin/owner-created/: bare JSON `true` (upstream
+    // app-admin.js: res.json(ownerCount > 0)), with and without
+    // the trailing slash Actuali uses.
+    for uri in ["/admin/owner-created/", "/admin/owner-created"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+        assert!(res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("application/json"));
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.trim(), "true", "GET {uri} must return bare true, got {text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), Value::Bool(true));
+    }
+}
+
+#[tokio::test]
+async fn trailing_slash_api_fallback_and_get_server_prefs_m2_2() {
+    // M2.2 (DeepSeek review): API paths with a trailing slash must
+    // hit the real route (normalised before matching), unknown API
+    // paths must return JSON (never the SPA login page), and GET
+    // /account/server-prefs must return JSON prefs. Non-API deep
+    // links must still serve the SPA index.html.
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+
+    // GET /account/get-user/ with token -> 200, same body as
+    // without the slash; without token -> 401 JSON.
+    let (status, slash_body) =
+        call(&app, authed_req("GET", "/account/get-user/", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{slash_body}");
+    let (status, plain_body) =
+        call(&app, authed_req("GET", "/account/get-user", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{plain_body}");
+    assert_eq!(slash_body, plain_body);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/account/get-user/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(res
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("application/json"));
+
+    // GET /account/login-methods/ -> 200 JSON (same active=1 object).
+    let (status, body) = call(&app, json_req("GET", "/account/login-methods/", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["methods"][0]["active"], 1);
+    assert!(body["methods"][0]["active"].is_number());
+    assert!(!body["methods"][0]["active"].is_boolean());
+
+    // GET /sync/list-user-files/ with token -> 200 JSON.
+    let (status, body) = call(&app, authed_req("GET", "/sync/list-user-files/", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+
+    // GET /account/server-prefs and /account/server-prefs/ with
+    // token -> 200 JSON {"status":"ok","data":{"prefs":{}}}.
+    // Without a token -> 401 JSON.
+    for uri in ["/account/server-prefs", "/account/server-prefs/"] {
+        let (status, body) = call(&app, authed_req("GET", uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "GET {uri}: {body}");
+        assert_eq!(body, serde_json::json!({"status": "ok", "data": {"prefs": {}}}));
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "GET {uri} without token");
+    }
+
+    // POST /account/server-prefs with a valid body still works,
+    // and POST {} still returns invalid-prefs (existing behaviour).
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/server-prefs")
+        .header("x-actual-token", &token)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({"prefs": {"theme": "dark"}})).unwrap(),
+        ))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ok");
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/server-prefs")
+        .header("x-actual-token", &token)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&serde_json::json!({})).unwrap()))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "invalid-prefs");
+
+    // Unknown API paths -> 404 JSON, never HTML (raw body check).
+    for uri in [
+        "/account/does-not-exist",
+        "/account/does-not-exist/",
+        "/sync/does-not-exist",
+        "/sync/does-not-exist/",
+        "/admin/does-not-exist",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "GET {uri}");
+        assert!(res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("application/json"));
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["reason"],
+            "not-found",
+            "GET {uri}"
+        );
+        assert!(!text.contains("<html"), "GET {uri} must never return HTML");
+    }
+
+    // Known API path, wrong method -> 405 JSON.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/account/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["reason"],
+        "method-not-allowed"
+    );
+    assert!(!text.contains("<html"));
+
+    // Non-API deep links still serve the SPA index.html.
+    for uri in ["/login/", "/login", "/budget/x/", "/budget/x"] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+        assert!(res
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("text/html"));
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("<title>Actual</title"), "GET {uri} must serve the SPA");
+    }
 }
 
 #[tokio::test]

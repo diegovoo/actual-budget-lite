@@ -1,6 +1,6 @@
 [package]
 name = "actual-relay"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 description = "Tiny Rust sync relay for Actual Budget on Raspberry Pi Zero W (M1+M2: protobuf sync + file management, no bank sync)"
 license = "MIT"
@@ -16,7 +16,8 @@ path = "src/main.rs"
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["rt", "macros"] }
-tower-http = { version = "0.6", features = ["fs"] }
+tower-http = { version = "0.6", features = ["fs", "normalize-path"] }
+tower = { version = "0.5", features = ["util"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 argon2 = "0.5"
 prost = "0.14"
@@ -29,9 +30,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [build-dependencies]
 prost-build = "0.14"
-
-[dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 opt-level = "z"

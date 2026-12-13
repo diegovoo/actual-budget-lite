@@ -5,6 +5,20 @@
 //! * `GET /account/needs-bootstrap`, `POST /account/bootstrap`,
 //!   `POST /account/login`, `GET /account/validate`,
 //!   `POST /account/logout`, `POST /account/change-password`
+//! * M2.1: `GET /account/get-user` (same user object as
+//!   `/account/validate`; the iPhone app calls it — before M2.1 it
+//!   fell through to the SPA fallback and returned `index.html`),
+//!   `GET /account/login-methods`, `POST /account/server-prefs`
+//! * M2.2: `GET /info` (upstream `app.ts` shape
+//!   `{"build":{"name","description","version"}}`),
+//!   `GET /admin/owner-created/` (bare JSON `true`, upstream
+//!   `app-admin.js`); login-methods / needs-bootstrap now return
+//!   the full password method object with integer `active: 1`
+//!   (Actuali requires it — see `handlers.rs`); trailing-slash
+//!   normalisation for API routes (see `build_service`); API
+//!   requests that match no route return 404 JSON, never
+//!   `index.html`; `GET /account/server-prefs` (app-compat, upstream
+//!   has only POST) returns `{"status":"ok","data":{"prefs":{}}}`.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
 //!   `POST /sync/upload-user-file` (20 MB limit),
 //!   `GET /sync/get-user-file-info`,
@@ -42,14 +56,17 @@ pub mod state;
 pub mod sync_store;
 
 use axum::body::Body;
-use axum::extract::DefaultBodyLimit;
-use axum::http::{header, Request};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{header, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{Json, Router};
+use serde_json::json;
 use state::AppState;
 use std::sync::Arc;
+use tower::ServiceExt;
+use tower_http::normalize_path::NormalizePath;
 use tower_http::services::{ServeDir, ServeFile};
 
 /// Upstream `app.ts` sets these on every response (an `app.use`
@@ -84,10 +101,19 @@ async fn security_headers(req: Request<Body>, next: Next) -> Response {
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(handlers::health))
+        .route("/info", get(handlers::info))
+        .route("/admin/owner-created", get(handlers::owner_created))
+        .route("/admin/owner-created/", get(handlers::owner_created))
         .route("/account/needs-bootstrap", get(handlers::needs_bootstrap))
         .route("/account/bootstrap", post(handlers::bootstrap))
         .route("/account/login", post(handlers::login))
         .route("/account/validate", get(handlers::validate))
+        .route("/account/get-user", get(handlers::get_user))
+        .route("/account/login-methods", get(handlers::login_methods))
+        .route(
+            "/account/server-prefs",
+            get(handlers::get_server_prefs).post(handlers::server_prefs),
+        )
         .route("/account/logout", post(handlers::logout))
         .route("/account/change-password", post(handlers::change_password))
         .route("/sync/list-user-files", get(handlers::list_user_files))
@@ -107,15 +133,108 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/sync/sync",
             post(handlers::sync).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
         )
-        .fallback_service(axum::routing::get_service(
-            // SPA fallback, matching upstream `app.ts`: static files
-            // are served from web/, and any other GET path returns
-            // index.html so the React router can handle it (e.g.
-            // /login, /budget/<id> on refresh or deep link).
-            ServeDir::new(state.config.web_dir.clone()).fallback(ServeFile::new(
-                state.config.web_dir.join("index.html"),
-            )),
-        ))
+        .fallback(fallback_handler)
+        .method_not_allowed_fallback(method_not_allowed_handler)
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// The service actually served (see `main.rs`) and exercised by
+/// the tests: the router wrapped in tower-http's
+/// `NormalizePathLayer::trim_trailing_slash()` OUTSIDE the router,
+/// so the path is normalised BEFORE route matching. A
+/// `Router::layer(...)` would run after matching and would not
+/// fix trailing-slash API calls at all. Trimming removes a
+/// trailing slash (`/account/get-user/` → `/account/get-user`),
+/// preserves `/` itself and preserves query strings, so clients
+/// that append `/` to API paths (Actuali, curl, …) hit the real
+/// route instead of the SPA fallback.
+pub fn build_service(state: Arc<AppState>) -> NormalizePath<Router> {
+    NormalizePath::trim_trailing_slash(build_router(state))
+}
+
+/// Make-service for `axum::serve`: `axum::serve` takes a service
+/// over the listener's incoming stream, not a plain request
+/// service, so each accepted connection gets a fresh
+/// `build_service` (normalised router) from here.
+#[derive(Clone)]
+pub struct NormalizedMakeService {
+    state: Arc<AppState>,
+}
+
+impl NormalizedMakeService {
+    pub fn new(state: Arc<AppState>) -> Self {
+        Self { state }
+    }
+}
+
+impl tower::Service<axum::serve::IncomingStream<'_, tokio::net::TcpListener>>
+    for NormalizedMakeService
+{
+    type Response = NormalizePath<Router>;
+    type Error = std::convert::Infallible;
+    type Future = std::future::Ready<
+        Result<NormalizePath<Router>, std::convert::Infallible>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), std::convert::Infallible>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(
+        &mut self,
+        _stream: axum::serve::IncomingStream<'_, tokio::net::TcpListener>,
+    ) -> std::future::Ready<Result<NormalizePath<Router>, std::convert::Infallible>> {
+        std::future::ready(Ok(build_service(self.state.clone())))
+    }
+}
+
+/// A known API path with the wrong method: JSON 405, never an
+/// empty body and never HTML.
+async fn method_not_allowed_handler() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(json!({"status": "error", "reason": "method-not-allowed"})),
+    )
+}
+
+/// Fallback for requests that match no route (M2.2).
+///
+/// * API paths (`/account/*`, `/sync/*`, `/admin/*` — first path
+///   segment) return 404 JSON, never `index.html`. Before M2.2 an
+///   unknown API path fell through to the SPA fallback and returned
+///   200 `text/html`, which clients (correctly) read as "the server
+///   responded with a login page instead of data".
+/// * Everything else (GET/HEAD only) is served from `web/` with
+///   the upstream SPA fallback: static files, and any other path
+///   returns `index.html` so the React router can handle deep
+///   links (`/login`, `/budget/<id>`).
+async fn fallback_handler(
+    State(state): State<Arc<AppState>>,
+    req: Request<Body>,
+) -> Response {
+    let path = req.uri().path().to_string();
+    let first_segment = path.split('/').nth(1).unwrap_or("");
+    let is_api = matches!(first_segment, "account" | "sync" | "admin");
+    if is_api || (req.method() != Method::GET && req.method() != Method::HEAD) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"status": "error", "reason": "not-found"})),
+        )
+            .into_response();
+    }
+    let web_dir = state.config.web_dir.clone();
+    let svc = ServeDir::new(web_dir.clone())
+        .fallback(ServeFile::new(web_dir.join("index.html")));
+    match svc.oneshot(req).await {
+        Ok(res) => res.into_response(),
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"status": "error", "reason": "not-found"})),
+        )
+            .into_response(),
+    }
 }

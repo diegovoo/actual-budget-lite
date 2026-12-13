@@ -9,7 +9,7 @@
 //! every envelope and returns them in timestamp order, and the
 //! test asserts that — it does not implement LWW server-side.
 
-use actual_relay::build_router;
+use actual_relay::build_service;
 use actual_relay::config::Config;
 use actual_relay::crdt::{Timestamp, TrieNode};
 use actual_relay::proto::sync::{Message, MessageEnvelope, SyncRequest, SyncResponse};
@@ -21,6 +21,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tower::ServiceExt;
 
+/// The service under test: the router wrapped in the trailing-slash
+/// normalisation layer, exactly as served in production (see lib.rs
+/// `build_service`).
+type TestService = tower_http::normalize_path::NormalizePath<axum::Router>;
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -31,7 +36,7 @@ const T2: &str = "2026-12-08T10:00:00.000Z-0001-AAAAAAAAAAAAAAAA";
 const T3: &str = "2026-12-08T10:01:30.500Z-0002-BBBBBBBBBBBBBBBB";
 const T4: &str = "2026-12-08T11:30:00.000Z-00FF-0123456789ABCDEF";
 
-fn test_app() -> axum::Router {
+fn test_app() -> TestService {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -50,10 +55,10 @@ fn test_app() -> axum::Router {
         port: 5006,
     };
     let state = actual_relay::state::AppState::new(config).unwrap();
-    build_router(state)
+    build_service(state)
 }
 
-async fn call_json(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
+async fn call_json(app: &TestService, req: Request<Body>) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
@@ -69,7 +74,7 @@ async fn call_json(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value
     (status, value)
 }
 
-async fn call_raw(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
+async fn call_raw(app: &TestService, req: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let headers = res.headers().clone();
@@ -98,7 +103,7 @@ fn authed_json(method: &str, uri: &str, token: &str, body: Value) -> Request<Bod
         .unwrap()
 }
 
-async fn bootstrap_and_login(app: &axum::Router) -> String {
+async fn bootstrap_and_login(app: &TestService) -> String {
     let (status, body) = call_json(
         app,
         json_req("POST", "/account/bootstrap", serde_json::json!({"password": PASSWORD})),
@@ -116,7 +121,7 @@ async fn bootstrap_and_login(app: &axum::Router) -> String {
 
 /// Upload a test budget blob; returns the minted group id.
 async fn upload_file(
-    app: &axum::Router,
+    app: &TestService,
     token: &str,
     file_id: &str,
     name: &str,
@@ -162,7 +167,7 @@ fn envelope(ts: &str, content: Vec<u8>, encrypted: bool) -> MessageEnvelope {
 }
 
 async fn do_sync(
-    app: &axum::Router,
+    app: &TestService,
     token: &str,
     req: &SyncRequest,
 ) -> (StatusCode, HeaderMap, Bytes) {
