@@ -1,6 +1,51 @@
 # M1+M2 Test Report — actual-relay
 
-Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13). Code: `~/workspace/goals/actual-budget-pi-zero-w/code/`
+
+## M2.12 addendum (2026-12-13, v0.1.12) — full settings sweep
+
+**Report:** the maintainer installed v0.1.11 (health 0.1.11); Bank Sync
+screenshot showed ONE red toast (down from a stack). He demanded
+100% fixed or not at all.
+
+**Reproduction:** `e2e/browser-check-banksync.mjs` extended with
+full network/console/pageerror capture; fresh profile (8
+accounts) and pre-v0.1.9-SW upgrade: all five status stubs 200,
+zero same-origin HTTP >=400, zero pageerrors, zero toasts,
+every Set up / Link account click intercepted. The single
+remaining toast was NOT reproducible as a relay response in
+either scenario. Code audit: that toast is loot-core's generic
+`server-error` notification (any handler rejection without
+catchErrors); Bank Sync load fires only the five status hooks.
+Plausible causes: one-reload page (old SW, uninjected index),
+leftover pre-install toast, or a sync attempt during the
+install restart. Stated honestly rather than inventing a cause.
+
+**Hardening shipped:** `sw.js` suffix `-relay3`, activation
+snippet navigates old-worker-controlled windows once
+(cache-guarded) after skipWaiting/claim; `GET /secret/:name`
+authenticated upstream-shape 404 `key not found`.
+
+**Tests:** cargo **56/56**, clippy 0 warnings. Host E2E
+**65 PASS** + restore drill OK. Install-rollback **45/45**.
+QEMU E2E **all checks passed**. Headless Chromium full sweep
+(`e2e/browser-check-settings.mjs`, new): **170 PASS, 0 FAIL** —
+all Settings pages (General/Security, Schedules, Payees, Tags,
+Rules, Bank Sync, Advanced, Experimental) zero toasts, zero
+failed requests, zero pageerrors; every dead entry point
+(5x Set up, Link account rows, Add-account Set up bank sync,
+OpenID start, Add key) notice-only, no wizard/toast/failed
+request; fresh + upgrade (notice within 2 normal reloads, no
+hard refresh). Screenshots in /tmp/relay-shots/. ARM binary
+2,663,384 bytes, max glibc GLIBC_2.30, SHA-256
+`694adf09456319db5500b081f2cb2e6846eabd1dc82c5d33e6b9b71e4c228094`.
+`dist/VERSION` = 0.1.12.
+
+**Not verified:** the maintainer's actual browser profile/budget (E2EE
+on, real data) — simulations used fresh test budgets; Spanish
+labels; Actuali. If a toast still appears after two reloads on
+v0.1.12, it is not a Bank Sync status call; browser console /
+relay journal at that moment would identify it.
 
 ## M2.11 addendum (2026-12-13, v0.1.11) — Bank Sync page calm + SW activation
 

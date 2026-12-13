@@ -4,6 +4,32 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.12 — 2026-12-13 — full settings sweep verified (M2.12)
+
+- the maintainer installed v0.1.11 (health 0.1.11): Bank Sync toast stack
+  became ONE red toast. Reproduction with full network/console
+  capture (fresh profile with 8 accounts; pre-v0.1.9-SW upgrade)
+  found no failing relay request on that page in v0.1.11 — all
+  five status stubs 200, zero same-origin HTTP >=400, zero
+  pageerrors. The single toast was not reproducible as a relay
+  response; plausible causes: page reloaded only once (old SW
+  still serving uninjected index) and/or a leftover toast from
+  before install / a sync attempt during the install restart
+  (any loot-core rejection shows that generic toast).
+- Hardening: served `sw.js` revision suffix `-relay3`;
+  activation snippet navigates open windows once
+  (cache-guarded, only old-worker-controlled windows) after
+  `skipWaiting()`/`clients.claim()`. `GET /secret/:name` now
+  authenticated upstream-shape 404 `key not found` (no secrets
+  stored; `POST /secret` still descriptive 404).
+- Verification (the maintainer's bar): headless Chromium full sweep
+  `e2e/browser-check-settings.mjs` **170 PASS, 0 FAIL** — every
+  Settings page zero toasts/failed requests/pageerrors, every
+  dead entry point notice-only, fresh + upgrade (<=2 normal
+  reloads). Cargo 56/56, clippy 0, host E2E 65 PASS + restore
+  drill, install-rollback 45/45, QEMU E2E all checks.
+- Install v0.1.12 over v0.1.11 as usual, reload normally twice.
+
 ## 0.1.11 — 2026-12-13 — Bank Sync page calm + notice reaches existing installs (M2.11)
 
 - the maintainer installed v0.1.10 (health 0.1.10) and reported with a

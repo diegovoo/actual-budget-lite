@@ -1,4 +1,4 @@
-# actual-relay — M1+M2, v0.1.11 (M2.11 Bank Sync page calm: status stubs + SW activation)
+# actual-relay — M1+M2, v0.1.12 (M2.12 full settings sweep verified)
 
 A tiny Rust sync relay for Actual Budget, built to run 24/7 on a
 **Raspberry Pi Zero W** (ARMv6, 512 MB RAM) instead of a big home
@@ -21,7 +21,10 @@ with end-to-end encryption on; v0.1.9 built and packaged
 installed 2026-12-13 (health 0.1.10) — but its Bank Sync page
 stacked red internal-error toasts and the notice script had not
 reached the maintainer's browser; v0.1.11 built and packaged 2026-12-13
-fixes both — install v0.1.11).**
+fixes both, installed 2026-12-13 (health 0.1.11) — one red
+toast remained in the maintainer's screenshot; v0.1.12 built and packaged
+2026-12-13 after a full headless settings sweep (170 checks) —
+install v0.1.12).**
 
 **M2.1 (2026-12-09, v0.1.1) — iPhone-app fix.** The iPhone app
 calls `GET /account/get-user`, which the relay did not have, so
@@ -426,6 +429,40 @@ Chromium, fresh profile and simulated pre-injection-SW upgrade
 page, no toasts, "Set up"/"Link account" show the notice.
 Install v0.1.11, then reload the web client normally once or
 twice; the notice appears without clearing site data.
+
+**M2.12 (2026-12-13, v0.1.12) — one toast remained; full sweep.**
+the maintainer installed v0.1.11: the stack of red toasts became one.
+Reproduction with full network/console capture (fresh profile,
+8 accounts; and pre-v0.1.9-SW upgrade) found NO failing request
+on the Bank Sync page in v0.1.11 — all five status stubs answer
+200, zero same-origin HTTP >=400, zero pageerrors, every dead
+button intercepted. The remaining toast could not be reproduced
+as a relay response; the plausible causes are a page that had
+only reloaded once (old SW still serving the uninjected index,
+so no notice) and/or a toast left from before the install /
+the relay restart during install (any loot-core handler
+rejection, e.g. a sync attempt while the relay restarted,
+shows that same generic toast). Hardening shipped anyway:
+(1) served `sw.js` revision suffix `-relay3` and the activation
+snippet now also navigates open windows once (cache-guarded,
+only windows controlled by the old worker), so the upgrade
+lands on the injected index without a second manual reload
+being load-bearing; (2) `GET /secret/:name` is now a truthful
+authenticated upstream-shape 404 `key not found` (relay stores
+no secrets; `POST /secret` still descriptive 404, no credential
+ever accepted). Verified to the maintainer's bar in headless Chromium
+(`e2e/browser-check-settings.mjs`, **170 PASS, 0 FAIL**): every
+Settings page (General incl. Security/OpenID/API keys,
+Schedules, Payees, Tags, Rules, Bank Sync, Advanced,
+Experimental) zero toasts / zero failed requests / zero
+pageerrors in fresh AND upgrade scenarios; every dead entry
+point (5x Set up, every Link account row, Add-account
+"Set up bank sync", OpenID start, Add key) shows the notice,
+opens no wizard, no toast, no failed request; upgrade reaches
+notice-loaded calm state within 2 normal reloads. Install
+v0.1.12, reload normally twice, open Settings -> Bank Sync:
+five "Not configured" cards, no red toast, Set up / Link
+account show the dark relay notice.
 
 ## What M1+M2 does
 

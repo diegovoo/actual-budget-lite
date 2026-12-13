@@ -154,6 +154,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/enablebanking/status",
             post(handlers::enablebanking_status),
         )
+        // M2.12: secret existence check (read-only). Upstream
+        // GET /secret/:name answers 204 if set, 404 "key not
+        // found" if not; the relay stores no secrets, so 404 is
+        // the truth. loot-core checkSecret catches it. Setting a
+        // secret (POST /secret) stays a descriptive 404.
+        .route("/secret/{name}", get(handlers::secret_check))
         .route("/admin/owner-created", get(handlers::owner_created))
         .route("/admin/owner-created/", get(handlers::owner_created))
         .route("/account/needs-bootstrap", get(handlers::needs_bootstrap))
@@ -459,13 +465,23 @@ fn inject_notice_script(index_html: &str) -> String {
 /// unrecognised future `sw.js` is still served exactly as built.
 fn rewrite_sw_index_revision(sw_js: &str) -> String {
     const NEEDLE: &str = "index.html\",revision:\"";
-    const SUFFIX: &str = "-relay2";
+    const SUFFIX: &str = "-relay3";
     const ACTIVATION: &str = "\n// actual-relay: activate immediately so the \
         injected index.html is picked up without waiting for the \
-        client's update prompt (see relay README, M2.11).\n\
+        client's update prompt (see relay README, M2.11). M2.12: \
+        also navigate open windows once (cache-guarded) so the \
+        FIRST reload after an upgrade already lands on the \
+        injected index instead of needing a second reload.\n\
         self.addEventListener('install',function(){self.skipWaiting();});\n\
-        self.addEventListener('activate',function(e){\
-        e.waitUntil(self.clients.claim());});\n";
+        self.addEventListener('activate',function(e){e.waitUntil((async function(){\
+        var ws=await self.clients.matchAll({type:'window'});\
+        await self.clients.claim();\
+        if(!ws.length)return;\
+        try{var c=await caches.open('actual-relay-sw-relay3');\
+        if(await c.match('/__relay_sw_relay3'))return;\
+        await c.put('/__relay_sw_relay3',new Response('1'));\
+        for(var i=0;i<ws.length;i++){try{await ws[i].navigate(ws[i].url);}catch(_){}}\
+        }catch(_){}})());});\n";
     let Some(start) = sw_js.find(NEEDLE) else {
         return sw_js.to_string();
     };
@@ -482,9 +498,10 @@ fn rewrite_sw_index_revision(sw_js: &str) -> String {
         out.push_str(SUFFIX);
         out.push_str(&sw_js[rev_end..]);
     }
-    if !out.contains("actual-relay: activate immediately") {
-        out.push_str(ACTIVATION);
+    if let Some(pos) = out.find("\n// actual-relay: activate immediately") {
+        out.truncate(pos);
     }
+    out.push_str(ACTIVATION);
     out
 }
 
@@ -515,19 +532,22 @@ mod tests {
                   {url:\"index.html\",revision:\"4f4d77de\"},\
                   {url:\"favicon.ico\",revision:\"105b\"}])";
         let out = rewrite_sw_index_revision(sw);
-        assert!(out.contains("index.html\",revision:\"4f4d77de-relay2\""));
+        assert!(out.contains("index.html\",revision:\"4f4d77de-relay3\""));
         // Other revisions untouched, and idempotent.
         assert!(out.contains("manifest.webmanifest\",revision:\"48f0\""));
         assert!(out.contains("favicon.ico\",revision:\"105b\""));
         // M2.11: immediate-activation snippet appended exactly once.
         assert!(out.contains("self.skipWaiting()"));
         assert!(out.contains("self.clients.claim()"));
+        // M2.12: navigate-once snippet, cache-guarded.
+        assert!(out.contains("actual-relay-sw-relay3"));
+        assert!(out.contains(".navigate("));
         assert_eq!(rewrite_sw_index_revision(&out), out);
         // A v0.1.10-served sw.js (-relay1, no snippet) upgrades:
         // suffix bumped and snippet appended.
         let old = sw.replace("4f4d77de", "4f4d77de-relay1");
         let upgraded = rewrite_sw_index_revision(&old);
-        assert!(upgraded.contains("4f4d77de-relay1-relay2"));
+        assert!(upgraded.contains("4f4d77de-relay1-relay3"));
         assert!(upgraded.contains("self.skipWaiting()"));
     }
 

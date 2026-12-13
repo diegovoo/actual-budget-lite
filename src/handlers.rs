@@ -478,6 +478,32 @@ pub async fn enablebanking_status(
     bank_sync_status(&state, &headers, false).await
 }
 
+/// M2.12 (v0.1.12): `GET /secret/:name` — secret existence
+/// check. Upstream sync-server (`app-secrets.js`) answers 204
+/// when the named secret is set and 404 plain-text
+/// `key not found` when it is not (authenticated via
+/// `validateSessionMiddleware`). The relay stores no bank-sync
+/// secrets and never accepts one (`POST /secret` stays a
+/// descriptive 404 in the fallback), so "not found" is simply
+/// the truth, in upstream's exact shape. loot-core's
+/// `checkSecret` catches the 404 and returns `{error:'failed'}`
+/// — no toast, no credential involved.
+pub async fn secret_check(
+    State(state): State<App>,
+    headers: HeaderMap,
+    _name: axum::extract::Path<String>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
+    require_session(&state, &headers)?;
+    Err((
+        StatusCode::NOT_FOUND,
+        Json(ErrorBody {
+            status: "error",
+            reason: "key not found",
+            details: None,
+        }),
+    ))
+}
+
 /// M2.8: `GET /relay` — a plain, script-free HTML page saying
 /// what this relay is and what it does not do. Unauthenticated,
 /// like `/health` and `/info`: it contains no secrets, only the
