@@ -298,7 +298,7 @@ def main():
         s, body = j("POST", "/account/login", {"password": PW})
         check("login after restart", s == 200, str(body))
         token = body["data"]["token"]
-        # The file was re-uploaded? No — the file record is in the
+        # The file was re-uploaded? No: the file record is in the
         # account DB (persisted), but the key was created after the
         # upload without re-uploading the blob, so sync with key-1
         # must fail file-key-mismatch until the blob is re-uploaded.
@@ -351,7 +351,7 @@ def main():
 
     # M2.6 (round-3 audit §3): the restore drill is part of the
     # release flow, not a test nobody runs. Run it as the final E2E
-    # step — a backup.sh change that silently breaks the restore
+    # step: a backup.sh change that silently breaks the restore
     # must fail the release here, not be discovered mid-restore on
     # the Pi. The drill is host-only (it runs the x86_64 binary),
     # so under QEMU it is skipped.

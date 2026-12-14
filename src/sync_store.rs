@@ -4,10 +4,10 @@
 //! Upstream keeps one SQLite file per sync group:
 //! `<userFiles>/group-<groupId>.sqlite`, with
 //! * `messages_binary(timestamp TEXT PRIMARY KEY, is_encrypted
-//!   BOOLEAN, content bytea)` — raw envelope bytes, stored verbatim
+//!   BOOLEAN, content bytea)`, raw envelope bytes, stored verbatim
 //!   so E2EE ciphertext is never re-encoded (re-serialising would
 //!   break AES-GCM auth tags on the client), and
-//! * `messages_merkles(id INTEGER PRIMARY KEY, merkle TEXT)` — the
+//! * `messages_merkles(id INTEGER PRIMARY KEY, merkle TEXT)`, the
 //!   pruned Merkle trie as JSON, one row (`id = 1`).
 //!
 //! `sync()` follows upstream's order exactly:
@@ -15,7 +15,7 @@
 //!    since`, ordered) **before** inserting the client's own
 //!    messages, so an upload is not echoed back in the same reply.
 //! 2. In **one transaction**: `INSERT OR IGNORE` each incoming
-//!    envelope (duplicates are ignored — the timestamp is the
+//!    envelope (duplicates are ignored, the timestamp is the
 //!    primary key); a newly stored envelope's timestamp is parsed
 //!    (invalid → the whole transaction rolls back with
 //!    `invalid-timestamp`) and rejected if it is more than 5

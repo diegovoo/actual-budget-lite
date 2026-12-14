@@ -52,7 +52,7 @@ if [ -d web ]; then
   mkdir -p dist.new/web
   cp -r web/. dist.new/web/
 else
-  echo "NOTE: no web/ directory — packaging without the web client" >&2
+  echo "NOTE: no web/ directory, packaging without the web client" >&2
   echo "      (mobile clients still work; see scripts/fetch-web-client.sh)" >&2
 fi
 chmod +x dist.new/actual-relay dist.new/install.sh dist.new/backup.sh

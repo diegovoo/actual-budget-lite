@@ -5,7 +5,7 @@ syntax = "proto3";
 // Cross-checked against Actuali's copy:
 //   Actuali/Actuali/Resources/sync.proto
 // Both agree on every field number. Upstream additionally has
-// `reserved 4;` in SyncRequest (a removed field — do not reuse 4).
+// `reserved 4;` in SyncRequest (a removed field, do not reuse 4).
 //
 // M0 STATUS: this file is documentation / groundwork only. No Rust
 // protobuf types are generated from it yet and POST /sync/sync is a

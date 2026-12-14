@@ -6,16 +6,16 @@
 //!   server-files/account.sqlite
 //!   user-files/<file-id>.blob
 //! ```
-//! * `ACTUAL_DATA_DIR` — data directory. Default: `/data` if that
+//! * `ACTUAL_DATA_DIR`, data directory. Default: `/data` if that
 //!   directory exists, otherwise `./data` in the working directory.
-//! * `ACTUAL_SERVER_FILES` / `ACTUAL_USER_FILES` — overrides for the
+//! * `ACTUAL_SERVER_FILES` / `ACTUAL_USER_FILES`, overrides for the
 //!   two subdirectories.
-//! * `ACTUAL_PORT` (or `--port`) — listen port, default 5006.
-//! * `ACTUAL_HOST` (or `--host`) — listen address, default 0.0.0.0.
-//! * `ACTUAL_WEB_DIR` (or `--web-dir`) — directory of the static web
+//! * `ACTUAL_PORT` (or `--port`), listen port, default 5006.
+//! * `ACTUAL_HOST` (or `--host`), listen address, default 0.0.0.0.
+//! * `ACTUAL_WEB_DIR` (or `--web-dir`), directory of the static web
 //!   client served at `/`. Default `web` (next to the binary / cwd).
 //!   M0 ships only a placeholder page there; the pinned prebuilt
-//!   React client is a later step — see README.md.
+//!   React client is a later step, see README.md.
 //!
 //! No bank-sync configuration exists, on purpose: this relay has no
 //! bank-sync code, tokens, or credentials at all.

@@ -8,7 +8,7 @@
 > [actualbudget/actual](https://github.com/actualbudget/actual).
 
 The relay is a single Rust binary plus, optionally, a directory
-of static web-client files. It runs on any Linux machine —
+of static web-client files. It runs on any Linux machine,
 x86_64, aarch64, or ARMv6 (Raspberry Pi Zero W). Pick whichever
 route suits you; they all end at the same `install.sh`.
 
@@ -28,7 +28,7 @@ curl http://127.0.0.1:5006/health
 
 That installs the systemd service + daily backup timer and
 prompts for the server password. Then put HTTPS in front
-(step 4 below). Release packages don't bundle the web client —
+(step 4 below). Release packages don't bundle the web client,
 mobile clients work immediately; for the browser UI, add the
 client first (step 2) or any time later by copying `web/` into
 `/opt/actual-relay/web/` and restarting the service.
@@ -76,7 +76,7 @@ button labels, so a relabelled client fails safe to stock
 behaviour rather than breaking). Skipping client releases is
 fine; the sync protocol changes rarely.
 
-If you only use mobile clients (e.g. Actuali), skip this —
+If you only use mobile clients (e.g. Actuali), skip this,
 the relay syncs without a web client.
 
 ## 3. Install (systemd)
@@ -109,7 +109,7 @@ on `127.0.0.1:5006` only.
 
 ### No systemd / just trying it
 
-The binary runs standalone — no install needed:
+The binary runs standalone, no install needed:
 
 ```sh
 ./actual-relay --data-dir ./data --web-dir ./web --host 127.0.0.1 --port 5006
@@ -123,7 +123,7 @@ still need HTTPS in front for real clients (next step).
 ## 4. Put HTTPS in front (required)
 
 The web client needs a secure context. The tested setup is
-[Tailscale Serve](https://tailscale.com/kb/1312/serve) — HTTPS on
+[Tailscale Serve](https://tailscale.com/kb/1312/serve), HTTPS on
 your tailnet, nothing exposed to the internet:
 
 ```sh
@@ -139,7 +139,7 @@ host. Any HTTPS reverse proxy you control works too.
 
 Open the HTTPS URL, set a server password (8+ characters), create
 or import a budget, and point your other clients at the same URL.
-Enable end-to-end encryption in the client if you want it — and
+Enable end-to-end encryption in the client if you want it, and
 store the key somewhere safe; the relay cannot recover it.
 
 ## Backups and restore

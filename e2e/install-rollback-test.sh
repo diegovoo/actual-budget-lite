@@ -12,9 +12,9 @@
 #     the Pi: systemctl logs calls and always succeeds, except
 #     when a test marker (or a bad service file) makes
 #     daemon-reload / enable fail; curl answers /health from the
-#     installed binary — the good binary reports the package
+#     installed binary: the good binary reports the package
 #     version, anything else reports the test's HEALTH_VERSION
-#     file (or nothing when HEALTH_STATE is down) — so rollback's
+#     file (or nothing when HEALTH_STATE is down): so rollback's
 #     version verification is exercised for real; file always
 #     reports ARM; id reports root + the `actual` user existing;
 #     chown is a no-op.

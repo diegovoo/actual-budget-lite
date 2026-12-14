@@ -7,14 +7,14 @@ Scenario (the audit's real-world case):
      upload budget A, sync one envelope.
   2. Run backup.sh (ACTUAL_DATA_DIR=<temp dir>) -> T0 backup.
   3. Upload budget B (after the backup), sync once, then SIGKILL
-     the relay, leaving account.sqlite-wal / -shm behind — exactly
+     the relay, leaving account.sqlite-wal / -shm behind, exactly
      what a crash / power cut does.
   4. Restore EXACTLY per the fixed procedure in backup.sh's header:
      stop (already dead), delete *-wal / *-shm sidecars in
      server-files/ and user-files/, extract the T0 backup over the
      data dir, start the relay.
   5. Verify: login still works with the original password, only
-     budget A is listed (B is gone — no WAL resurrection), A's
+     budget A is listed (B is gone, no WAL resurrection), A's
      info/download/sync data are intact, B's download fails.
 
 Without step 4's WAL deletion the restore does NOT roll back: the
@@ -245,7 +245,7 @@ def main():
             f.write(b"tampered")
         # The checksum file as written at backup time names the
         # archive; a tampered archive must fail against the hash
-        # recorded for it — so write the recorded hash against the
+        # recorded for it: so write the recorded hash against the
         # tampered filename, exactly as a bit-rotted archive would
         # present itself at restore time.
         with open(sha_file) as f:
@@ -276,7 +276,7 @@ def main():
               s == 200 and len(body["data"]) == 2, str(body))
         proc.send_signal(signal.SIGKILL)
         proc.wait()
-        print("killed server (SIGKILL) — unclean shutdown, WAL left behind")
+        print("killed server (SIGKILL), unclean shutdown, WAL left behind")
         wal = glob.glob(os.path.join(DATA, "**", "*.sqlite-wal"),
                         recursive=True)
         check("stale WAL sidecar present after SIGKILL",

@@ -6,7 +6,7 @@
 //! This port is verified against the real upstream JavaScript:
 //! * MurmurHash3 vectors, Merkle root hashes, diff results and
 //!   protobuf bytes were generated with `@actual-app/crdt` 3.1.4
-//!   (Node) — see `tests/fixtures/vectors.json` and the tests at
+//!   (Node), see `tests/fixtures/vectors.json` and the tests at
 //!   the bottom of this file.
 //! * The relay itself never generates timestamps (clients do) and
 //!   never applies messages to budget tables (clients do LWW);
@@ -43,7 +43,7 @@ pub fn murmur3_x86_32(data: &[u8]) -> u32 {
         h = h.rotate_left(13);
         h = h.wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
-    // Tail: 1–3 leftover bytes, little-endian.
+    // Tail: 1-3 leftover bytes, little-endian.
     let tail = &data[nblocks * 4..];
     if !tail.is_empty() {
         let mut k: u32 = 0;
@@ -209,7 +209,7 @@ impl Timestamp {
     }
 
     /// `murmurhash.v3(this.toString())`, as a signed 32-bit value
-    /// (see the module docs — JS bitwise XOR makes it signed).
+    /// (see the module docs, JS bitwise XOR makes it signed).
     pub fn hash(&self) -> i32 {
         murmur3_x86_32(self.to_string_canonical().as_bytes()) as i32
     }
@@ -227,7 +227,7 @@ impl std::fmt::Display for Timestamp {
 
 /// A node of the trinary radix trie. `hash` is `None` when the key
 /// is absent from the JSON (upstream's initial trie `{}`), and
-/// `Some(0)` for the empty trie `{hash: 0}` — the two are distinct
+/// `Some(0)` for the empty trie `{hash: 0}`, the two are distinct
 /// in upstream's `diff` (`undefined !== 0` in JS).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrieNode {
@@ -373,7 +373,7 @@ impl TrieNode {
         v * 60_000
     }
 
-    /// Upstream `diff(trie1, trie2)` — see [`diff_tries`], which
+    /// Upstream `diff(trie1, trie2)`, see [`diff_tries`], which
     /// is the implementation (kept free-standing so the walk can
     /// use owned clones instead of fighting the borrow checker).
     /// `None` when the root hashes are equal (in sync); otherwise
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn murmur_matches_js_murmurhash_v3() {
         // Vectors from @actual-app/crdt's murmurhash.v3 (Node),
-        // generated 2026-12-08 — see tests/fixtures/vectors.json.
+        // generated 2026-12-08, see tests/fixtures/vectors.json.
         let cases: &[(&str, u32)] = &[
             ("", 0),
             ("hello", 613_153_351),
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(child.hash, Some(-115_609_579));
         // Key order matches upstream `JSON.stringify`: JS puts
         // integer-like keys ('0','1','2') before other string keys,
-        // so children always come first and `hash` last — even
+        // so children always come first and `hash` last, even
         // though upstream's `prune` builds nodes as {hash, ...}.
         assert_eq!(trie.to_json_string(), "{\"0\":{\"hash\":-115609579},\"hash\":-115609579}");
     }
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn merkle_duplicate_insert_is_idempotent_for_hash() {
         // Inserting the same timestamp twice XORs its hash twice,
-        // cancelling out — this is upstream behaviour too (the
+        // cancelling out, this is upstream behaviour too (the
         // server de-duplicates on timestamp before inserting, so a
         // duplicate never reaches insert in practice).
         let t = ts("2026-12-08T10:00:00.000Z-0000-AAAAAAAAAAAAAAAA");

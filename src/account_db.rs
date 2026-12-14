@@ -1,4 +1,4 @@
-//! `account.sqlite` — the relay's own registry (M0 + M2).
+//! `account.sqlite`, the relay's own registry (M0 + M2).
 //!
 //! This is a deliberately small, single-user schema. It is NOT a
 //! byte-for-byte copy of upstream's `account.sqlite` (which has
@@ -10,15 +10,15 @@
 //! clients never see it.
 //!
 //! Tables:
-//! * `auth(id=1, password_hash)` — the single server password.
-//! * `sessions(token, user_id, created_at)` — active login tokens.
+//! * `auth(id=1, password_hash)`, the single server password.
+//! * `sessions(token, user_id, created_at)`, active login tokens.
 //! * `files(id, group_id, name, owner, encrypt_key_id, encrypt_meta,
-//!   sync_version, deleted, created_at, updated_at)` — budget files.
+//!   sync_version, deleted, created_at, updated_at)`, budget files.
 //!   `id` and `group_id` are UUIDs; `owner` is always `"admin"` in M0.
 //!   M2 adds `encrypt_salt` / `encrypt_test` (see
 //!   `user-get-key` / `user-create-key` in upstream `app-sync.ts`:
 //!   the server stores the key id, the key salt and a test
-//!   ciphertext per file — it never sees the key itself).
+//!   ciphertext per file, it never sees the key itself).
 //!
 //! The account DB uses WAL + `synchronous=FULL` (see spec §7, risk 10:
 //! a torn write to this file is the worst corruption mode).
@@ -131,7 +131,7 @@ impl AccountDb {
     /// `DELETE FROM sessions WHERE auth_method = 'password'`
     /// inside a single `accountDb.transaction()`; doing them as
     /// two separate lock acquisitions (v0.1.6) left a crash
-    /// window — killed between the two statements, the password
+    /// window, killed between the two statements, the password
     /// had changed but every old session stayed valid, which is
     /// exactly the leak round 3 closed. Needs `&mut self`:
     /// rusqlite transactions borrow the connection mutably, and
@@ -187,7 +187,7 @@ impl AccountDb {
     /// same transaction as the password update). The relay has no
     /// OpenID and no API keys, so every session is a password
     /// session and plain `DELETE FROM sessions` is exactly
-    /// equivalent. The caller's own token dies too — the client
+    /// equivalent. The caller's own token dies too, the client
     /// must log in again after a password change.
     pub fn delete_all_sessions(&self) -> Result<(), rusqlite::Error> {
         self.conn.execute("DELETE FROM sessions", [])?;
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn change_password_revokes_sessions_atomically() {
         // M2.7 (round-4 audit R4-M13): the hash update and the
-        // session revocation are one transaction — after the call
+        // session revocation are one transaction, after the call
         // the new hash is stored AND every pre-existing session
         // is gone, with no window in between.
         let mut db = temp_db();

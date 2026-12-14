@@ -1,4 +1,4 @@
-# actual-relay.service — systemd unit for the Rust Actual Budget relay.
+# actual-relay.service: systemd unit for the Rust Actual Budget relay.
 # Installed by install.sh to /etc/systemd/system/actual-relay.service.
 #
 # Security notes:
@@ -17,17 +17,17 @@
 #   syncs more than 5 minutes in the future as `clock-drift`. So the
 #   unit waits for time-sync.target as well as network-online.target.
 #   v0.1.7 correction (round-4 audit R4-M1): `time-sync.target`
-#   alone does NOT wait for a synced clock — it is reached as soon
+#   alone does NOT wait for a synced clock: it is reached as soon
 #   as timesyncd starts. The unit that actually waits is
 #   systemd-time-wait-sync.service (oneshot, TimeoutStartSec=
 #   infinity, Before=time-sync.target), so this unit also Wants/
 #   After it, and install.sh enables it where it exists. A Wants/
 #   After on a unit that does not exist is a harmless no-op, so
-#   this stays safe on systems without it — but then the clock gap
+#   this stays safe on systems without it: but then the clock gap
 #   stays open. No-network behaviour (see README): if the Pi boots
 #   with no network, time-wait-sync never completes and the relay
 #   does not start at all until NTP syncs the clock. That is the
-#   deliberate trade-off — with a wrong clock every sync would fail
+#   deliberate trade-off: with a wrong clock every sync would fail
 #   `clock-drift` anyway, so starting broken buys nothing, and a
 #   relay that is down is diagnosable (check the network, not the
 #   relay). Once started, later NTP loss does not stop the relay.

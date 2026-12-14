@@ -1,4 +1,4 @@
-// browser-check-banksync.mjs — v0.1.11 (M2.11) headless verification.
+// browser-check-banksync.mjs, v0.1.11 (M2.11) headless verification.
 //
 // Scenario A (fresh profile): log in, create a budget, open
 // Settings -> Bank Sync. Assert: provider cards render
@@ -9,7 +9,7 @@
 //
 // Scenario B (upgrade): same browser profile first loads the app
 // with the ORIGINAL (pre-injection) index.html + sw.js served via
-// request interception — simulating the maintainer's pre-v0.1.9 install
+// request interception, simulating the maintainer's pre-v0.1.9 install
 // whose service worker precached the uninjected index and whose
 // prompt-gated update never activated. Then interception is
 // removed (server now v0.1.11) and the page is reloaded normally

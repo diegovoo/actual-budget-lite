@@ -34,7 +34,7 @@ async fn main() {
         .parse()
         .expect("invalid listen address");
     let listener = TcpListener::bind(addr).await.expect("failed to bind");
-    info!("listening on http://{addr} (LAN/Tailscale only — do not port-forward)");
+    info!("listening on http://{addr} (LAN/Tailscale only, do not port-forward)");
     axum::serve(listener, NormalizedMakeService::new(state))
         .await
         .expect("server error");

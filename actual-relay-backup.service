@@ -1,4 +1,4 @@
-# actual-relay-backup.service — one-shot backup of /data, run by the
+# actual-relay-backup.service: one-shot backup of /data, run by the
 # daily timer. Installed by install.sh to /etc/systemd/system/.
 [Unit]
 Description=Back up Actual Budget relay data (/data)

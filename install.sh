@@ -4,7 +4,7 @@
 #
 # Run this ON THE TARGET MACHINE, as a user with sudo, from the
 # directory that contains this script and the prebuilt
-# `actual-relay` binary (web/ optional — mobile-only installs
+# `actual-relay` binary (web/ optional: mobile-only installs
 # don't need the web client):
 #
 #   scp -r . <host>:~/actual-relay-pkg
@@ -18,24 +18,24 @@
 #
 # What it does:
 #   1. Stops the relay service itself (so the running binary can be
-#      replaced — no more "Text file busy" from a live run), saves the
-#      currently installed package as .prev copies — binary,
+#      replaced: no more "Text file busy" from a live run), saves the
+#      currently installed package as .prev copies: binary,
 #      web client, service file, backup service + timer, and
-#      backup.sh — then copies the new actual-relay to
+#      backup.sh: then copies the new actual-relay to
 #      /opt/actual-relay/actual-relay (mode 0755, owned by root) and
 #      web/ to /opt/actual-relay/web. The .prev copies are the
 #      rollback: if the new version fails at any step, install
 #      restores them and restarts the old version automatically.
 #      Every critical step is guarded (`|| fail_with_rollback`),
 #      because POSIX sh (dash, which /bin/sh is on this machine) has no
-#      ERR trap — an unguarded failure under `set -e` would exit
+#      ERR trap: an unguarded failure under `set -e` would exit
 #      with the relay stopped and a partial install, and no
 #      rollback. The guards cover: saving the .prev copies,
 #      copying the binary/web/service files, daemon-reload,
 #      enable, the health wait, and the version check.
 #   2. Creates /data/server-files and /data/user-files (mode 0750,
 #      owned by the `actual` user it creates if missing). Your budget
-#      data lives in /data — never in the install directory.
+#      data lives in /data: never in the install directory.
 #      Install NEVER deletes or overwrites anything under /data, and
 #      never touches the server password (it lives as an Argon2id
 #      hash in /data/server-files/account.sqlite).
@@ -43,11 +43,11 @@
 #      that keeps 7 backups in /data/backups) and starts the relay.
 #      It also enables systemd-time-wait-sync.service where it
 #      exists, so the relay only starts once the clock is actually
-#      synchronised (v0.1.7, round-4 audit R4-M1 — see README; the
+#      synchronised (v0.1.7, round-4 audit R4-M1: see README; the
 #      Pi has no RTC and `time-sync.target` alone does not wait).
 #   4. Waits for /health, then compares the reported version with
-#      the VERSION file shipped in this package. On a mismatch — or
-#      if the relay never comes up, or any guarded step fails — it
+#      the VERSION file shipped in this package. On a mismatch: or
+#      if the relay never comes up, or any guarded step fails: it
 #      restores the .prev copies, restarts, verifies the restored
 #      version is the one that was running before the install, and
 #      exits non-zero, loudly. Rollback is always the whole
@@ -62,11 +62,11 @@
 #      The password is stored only as an Argon2id hash in
 #      /data/server-files/account.sqlite, on this machine. Nobody else
 #      (including Muse) sees it. A failed bootstrap here does NOT
-#      roll back — the install is already verified good by then.
+#      roll back: the install is already verified good by then.
 #
 # To uninstall: sudo systemctl stop actual-relay; sudo systemctl
 # disable actual-relay; sudo rm /etc/systemd/system/actual-relay.service
-# /opt/actual-relay -r. /data is left untouched — delete it yourself
+# /opt/actual-relay -r. /data is left untouched: delete it yourself
 # if you really want your budgets gone.
 set -eu
 
@@ -90,7 +90,7 @@ fi
 
 # The version that was running before this install started, for
 # rollback verification (v0.1.7, round-4 audit R4-M4/M5). Empty if
-# the relay is not up (fresh install) — rollback then checks
+# the relay is not up (fresh install): rollback then checks
 # liveness only. Captured before the service is stopped, below.
 PREVIOUS_VERSION=""
 
@@ -125,7 +125,7 @@ wait_for_health() {
 # restored relay does not check out.
 rollback() {
   if [ ! -f "$INSTALL_DIR/actual-relay.prev" ]; then
-    echo "ROLLBACK: no actual-relay.prev kept — nothing to roll back to." >&2
+    echo "ROLLBACK: no actual-relay.prev kept, nothing to roll back to." >&2
     return 1
   fi
   echo "ROLLBACK: restoring the previous version (actual-relay.prev / web.prev / service + timer + backup.sh .prev) ..." >&2
@@ -146,7 +146,7 @@ rollback() {
   # file, backup service + timer and backup.sh too. A bad new
   # .service file persists after a failed install otherwise, and
   # rollback's `systemctl start` would then use the bad file and
-  # fail — exactly the scenario rollback exists for.
+  # fail: exactly the scenario rollback exists for.
   if [ -f "$SYSTEMD_DIR/actual-relay.service.prev" ]; then
     cp "$SYSTEMD_DIR/actual-relay.service.prev" "$SYSTEMD_DIR/actual-relay.service" || {
       echo "ROLLBACK FAILED: could not restore actual-relay.service.prev" >&2
@@ -245,7 +245,7 @@ PREVIOUS_VERSION=$(health_version)
 
 # Stop the relay BEFORE replacing its binary: copying over a
 # running binary fails with "Text file busy". A fresh install has
-# no service yet — the failure is harmless.
+# no service yet: the failure is harmless.
 systemctl stop actual-relay || true
 
 # Keep the running version for rollback before overwriting it.
@@ -264,7 +264,7 @@ if [ -d "$INSTALL_DIR/web" ]; then
   echo "Previous web client kept as $INSTALL_DIR/web.prev"
 fi
 # v0.1.7 (round-4 audit R4-M5): also keep the previous service
-# file, backup service + timer and backup.sh — rollback restores
+# file, backup service + timer and backup.sh: rollback restores
 # them too, so a bad new unit file cannot strand the relay.
 if [ -f "$SYSTEMD_DIR/actual-relay.service" ]; then
   cp "$SYSTEMD_DIR/actual-relay.service" "$SYSTEMD_DIR/actual-relay.service.prev" \
@@ -299,14 +299,14 @@ if [ -d web ]; then
 else
   mkdir -p "$INSTALL_DIR/web" \
     || fail_with_rollback "failed to create the web directory"
-  echo "NOTE: no web/ in this package — relay will sync mobile" >&2
+  echo "NOTE: no web/ in this package, relay will sync mobile" >&2
   echo "clients only. Add the web client later (INSTALL.md)." >&2
 fi
 chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR" \
   || fail_with_rollback "failed to chown $DATA_DIR"
 chmod 0750 "$DATA_DIR" "$DATA_DIR/server-files" "$DATA_DIR/user-files" "$DATA_DIR/backups" \
   || fail_with_rollback "failed to chmod $DATA_DIR"
-# The relay listens ONLY on 127.0.0.1:5006 (localhost) — see
+# The relay listens ONLY on 127.0.0.1:5006 (localhost): see
 # actual-relay.service. It is reached through Tailscale Serve on
 # this Pi (HTTPS, tailnet only), not directly on :5006.
 
@@ -322,15 +322,15 @@ for unit in actual-relay.service actual-relay-backup.service actual-relay-backup
 done
 
 # v0.1.7 (round-4 audit R4-M1): the Pi has no RTC, and
-# `time-sync.target` alone does NOT wait for a synced clock — it
+# `time-sync.target` alone does NOT wait for a synced clock: it
 # is reached as soon as timesyncd starts. The unit that actually
 # waits until the kernel clock is synchronised (and holds
 # `time-sync.target` until then) is
 # systemd-time-wait-sync.service, so enable it where it exists.
 # This assumes systemd-timesyncd is the NTP service (Raspberry
 # Pi OS default). Where the unit does not exist (older systemd),
-# install continues — the service file's Wants/After on it are
-# harmless no-ops there — but the clock gap stays open; see
+# install continues: the service file's Wants/After on it are
+# harmless no-ops there: but the clock gap stays open; see
 # README ("no network at boot" behaviour). Enabling it is
 # deliberately non-fatal: a failed enable must not roll back an
 # otherwise good install.
@@ -355,7 +355,7 @@ echo "Relay is up: $(curl -fsS http://127.0.0.1:5006/health)"
 
 # Post-install version check: the running relay must report the
 # version this package ships. A mismatch means the old binary is
-# still running (or the wrong package was installed) — roll back.
+# still running (or the wrong package was installed): roll back.
 if [ -n "$EXPECTED_VERSION" ]; then
   RUNNING_VERSION=$(health_version)
   if [ "$RUNNING_VERSION" != "$EXPECTED_VERSION" ]; then
@@ -363,13 +363,13 @@ if [ -n "$EXPECTED_VERSION" ]; then
   fi
   echo "Version check passed: running $RUNNING_VERSION (expected $EXPECTED_VERSION)."
 else
-  echo "WARNING: no VERSION file in this package — skipping the post-install version check." >&2
+  echo "WARNING: no VERSION file in this package, skipping the post-install version check." >&2
 fi
 
 # First-run password setup (interactive; skipped if already bootstrapped).
 # Deliberately NOT guarded by fail_with_rollback: the install is
 # verified good by now, and a failed bootstrap (e.g. a too-short
-# password) is post-install setup, not an install failure — it
+# password) is post-install setup, not an install failure: it
 # must not roll back a working relay.
 if curl -fsS http://127.0.0.1:5006/account/needs-bootstrap | grep -q '"bootstrapped":false'; then
   echo
@@ -400,14 +400,14 @@ except urllib.error.HTTPError as e:
   unset PASSWORD
   echo "Password set. Log in via Tailscale Serve (see below)."
 else
-  echo "A server password is already set — leaving it unchanged."
+  echo "A server password is already set, leaving it unchanged."
 fi
 
 echo
 echo "Done. The relay listens ONLY on http://127.0.0.1:5006"
-echo "(localhost) — direct http://<this-host>:5006 will NOT connect."
+echo "(localhost), direct http://<this-host>:5006 will NOT connect."
 echo "Previous version kept as $INSTALL_DIR/actual-relay.prev"
-echo "(+ web.prev, service/timer/backup.sh .prev) — a future bad"
+echo "(+ web.prev, service/timer/backup.sh .prev), a future bad"
 echo "upgrade rolls back to it automatically; reinstalling an old"
 echo "package also works."
 echo "Reach it through Tailscale Serve on this machine (HTTPS, tailnet"

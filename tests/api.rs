@@ -41,7 +41,7 @@ fn test_app() -> TestService {
 }
 
 
-/// The pinned web client (web/) is not in this repository — see
+/// The pinned web client (web/) is not in this repository, see
 /// INSTALL.md. Tests that need the real client skip when it is absent.
 fn web_client_present() -> bool {
     let present = std::path::Path::new("web/index.html").exists();
@@ -260,7 +260,7 @@ async fn full_m0_flow() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Sync with an empty body cannot decode a SyncRequest, and an
-    // empty SyncRequest has no `since` — either way it is not a
+    // empty SyncRequest has no `since`, either way it is not a
     // successful sync (see tests/sync.rs for the real sync flow).
     let req = Request::builder()
         .method("POST")
@@ -463,7 +463,7 @@ async fn upload_encrypted_file_over_20mb_accepted() {
     // M2.7 (round-4 audit R4-M2): upstream allows 50 MB for
     // `application/encrypted-file` uploads
     // (`syncEncryptedFileSizeLimitMB`), and the official client
-    // sends every upload with that content type — so a 21 MB
+    // sends every upload with that content type, so a 21 MB
     // encrypted upload must succeed where a plain one 413s.
     // v0.1.6 capped every upload at 20 MB at the axum layer.
     let app = test_app();
@@ -518,7 +518,7 @@ async fn upstream_api_segments_return_json_404_never_html() {
     // segment called at startup would break login the same way.
     // Unknown non-API paths still serve the SPA (see
     // spa_fallback_serves_index_for_deep_links).
-    // M2.8: GET /api-keys itself is no longer in this list — it
+    // M2.8: GET /api-keys itself is no longer in this list, it
     // is the stub route now (see api_keys_stub_and_relay_page);
     // only its sub-paths still 404 here.
     let app = test_app();
@@ -584,7 +584,7 @@ async fn api_keys_stub_and_relay_page() {
     // shows "No API keys found for this budget." instead of the red
     // "Failed to load API keys" error; GET /relay is a plain HTML
     // page listing what the relay does not do. POST (create) and
-    // DELETE (revoke) stay unimplemented — never a fake key.
+    // DELETE (revoke) stay unimplemented, never a fake key.
     let app = test_app();
 
     // Unauthenticated list: 401, same shape as /account/validate.
@@ -696,7 +696,7 @@ async fn real_web_client_served() {
 #[tokio::test]
 async fn security_headers_on_api_responses() {
     // Upstream app.ts sets COOP/COEP/CSP on every response,
-    // including API JSON — the relay matches that.
+    // including API JSON, the relay matches that.
     let app = test_app();
     let res = app
         .clone()
@@ -831,7 +831,7 @@ async fn change_password_flow() {
 #[tokio::test]
 async fn change_password_invalidates_all_sessions() {
     // M2.6 (round-3 audit §1): a password change revokes ALL
-    // sessions, including the caller's own — matching upstream
+    // sessions, including the caller's own, matching upstream
     // (`accounts/password.js`). A leaked token must not survive a
     // password change made because it leaked.
     let app = test_app();
@@ -868,7 +868,7 @@ async fn change_password_invalidates_all_sessions() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Both tokens are dead afterwards — including the caller's own.
+    // Both tokens are dead afterwards, including the caller's own.
     let (status, body) = call(&app, authed_req("GET", "/account/validate", &token1)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     let (status, body) = call(&app, authed_req("GET", "/account/validate", &token2)).await;
@@ -1008,11 +1008,11 @@ async fn get_user_login_methods_and_server_prefs_m2_1() {
 #[tokio::test]
 async fn login_methods_active_int_info_and_owner_created_m2_2() {
     // M2.2 (Actuali regression): v0.1.1 returned login-methods as
-    // `[{"method":"password"}]` — no `active`. Actuali decodes
+    // `[{"method":"password"}]`, no `active`. Actuali decodes
     // `active` as `Int?` and computes `isActive` as
     // `(active ?? 0) != 0`, so password login was treated as
     // inactive, `login()` was never called, and after the probe the
-    // non-empty methods list hid the password field — Connect did
+    // non-empty methods list hid the password field, Connect did
     // nothing. `active` must be the JSON integer 1, NOT a boolean
     // (a boolean would fail Actuali's Int decoding the same way).
     let app = test_app();
@@ -1046,7 +1046,7 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
 
     // GET /info: upstream shape {"build":{"name","description","version"}}.
     // M2.4 (v0.1.4): build.version is the Actual version the relay
-    // speaks (26.12.0), NOT the relay version — Actuali gates
+    // speaks (26.12.0), NOT the relay version, Actuali gates
     // payee-location / account-group writes on it. The relay
     // version is visible as the extra top-level `relayVersion`
     // field and in /health.
@@ -1321,12 +1321,12 @@ async fn body_token_auth_m2_3() {
     // reads `req.body.token` first, header as fallback. Before this
     // fix the relay only read the header, so all of those calls got
     // 401 `unauthorized`, which the client shows as "You are not
-    // logged in." — breaking E2EE enable (key-make -> resetSync ->
+    // logged in.", breaking E2EE enable (key-make -> resetSync ->
     // resetSyncState), rename and delete.
     //
     // Each affected endpoint must: succeed with only the body token,
     // still succeed with only the header token, and 401 with no
-    // token (or a bogus token — a body token is validated against
+    // token (or a bogus token, a body token is validated against
     // the sessions table, never trusted). State changes must
     // actually happen (key stored, file renamed, sync state reset,
     // file deleted).
@@ -1574,7 +1574,7 @@ async fn body_token_auth_m2_3() {
         .unwrap();
     assert_eq!(deleted["deleted"], 1);
     // Header-only delete still works too (on file A, which is now
-    // reset but not deleted) — then re-check it is gone.
+    // reset but not deleted), then re-check it is gone.
     let (status, body) = post_header(
         &app,
         "/sync/delete-user-file",
@@ -1624,15 +1624,15 @@ async fn audit_fixes_v0_1_4() {
     // M2.4 (v0.1.4): the four audit gaps from
     // files/relay-usage-audit.md, fixed together.
     //
-    // 1. MEDIUM — /info build.version is 26.12.0 (the Actual
+    // 1. MEDIUM, /info build.version is 26.12.0 (the Actual
     //    version spoken), with the relay version still visible as
     //    relayVersion and in /health.
-    // 2. LOW — deleting an already-gone / unknown / invalid budget
+    // 2. LOW, deleting an already-gone / unknown / invalid budget
     //    returns HTTP 400 with the plain-text body `file-not-found`
     //    (Actuali only maps that exact body to fileNotFound);
     //    a missing fileId still 422s with JSON.
-    // 3. LOW — 401s carry upstream's `details: "token-not-found"`.
-    // 4. LOW — re-uploading a budget without its group id is
+    // 3. LOW, 401s carry upstream's `details: "token-not-found"`.
+    // 4. LOW, re-uploading a budget without its group id is
     //    rejected 400 `file-has-reset` while the stored file still
     //    has a group; after a reset (group null) a header-less
     //    re-upload is accepted and a fresh group is minted.
@@ -1791,7 +1791,7 @@ async fn audit_fixes_v0_1_4() {
     assert_eq!(body["details"], "fileId-required");
 }
 
-/// Like `test_app`, but with a caller-supplied web directory —
+/// Like `test_app`, but with a caller-supplied web directory,
 /// for the M2.9 serve-time transform no-op cases, which need a
 /// synthetic `index.html`/`sw.js` instead of the pinned client.
 fn test_app_with_web_dir(web_dir: PathBuf) -> TestService {
@@ -2005,7 +2005,7 @@ async fn relay_notice_injection_and_openid_reason() {
 async fn relay_notice_transforms_noop_on_unrecognised_client() {
     // M2.9 fail-safe: a future client whose index.html has no
     // </head> and whose sw.js has no index.html precache revision
-    // is served exactly as built — the transforms no-op rather
+    // is served exactly as built, the transforms no-op rather
     // than corrupting anything.
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let web_dir = std::env::temp_dir().join(format!(
@@ -2041,7 +2041,7 @@ async fn relay_notice_transforms_noop_on_unrecognised_client() {
 async fn bank_sync_status_stubs() {
     // M2.11 (v0.1.11): the five provider status calls the Bank
     // Sync settings page makes on load are truthful stubs
-    // (`configured: false`, upstream shape) instead of 404s —
+    // (`configured: false`, upstream shape) instead of 404s,
     // four of the client's status hooks have no try/catch, so
     // the 404s stacked red internal-error toasts on that page
     // (the maintainer's v0.1.10 screenshot, 2026-12-13). Setup/link/
@@ -2118,7 +2118,7 @@ async fn bank_sync_status_stubs() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // M2.13 (v0.1.13): body-token-only auth (no header) must
-    // also succeed for all five stubs — upstream validateSession
+    // also succeed for all five stubs, upstream validateSession
     // accepts req.body.token first, header second. The pinned
     // 26.12.0 web client sends the header (verified in loot-core
     // accounts/app.ts), but other/newer clients post {token}.
@@ -2165,7 +2165,7 @@ async fn bank_sync_status_stubs() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
     // Setup/link/mutation endpoints remain descriptive 404s,
-    // authenticated or not — the stub is status-only.
+    // authenticated or not, the stub is status-only.
     for uri in [
         "/secret",
         "/gocardless/create-web-token",

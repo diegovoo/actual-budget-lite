@@ -1,4 +1,4 @@
-// browser-check.mjs — headless check of the real v26.12.0 web client
+// browser-check.mjs, headless check of the real v26.12.0 web client
 // against the Rust relay (host binary).
 //
 // Flow: start relay -> bootstrap via API -> open the app in headless
@@ -173,7 +173,7 @@ async function main() {
       // The app checks api.github.com (update check) and
       // raw.githubusercontent.com (news feed) on load. In this
       // sandbox the browser has no direct internet, so those fail
-      // with ERR_TUNNEL_CONNECTION_FAILED — environmental, not a
+      // with ERR_TUNNEL_CONNECTION_FAILED, environmental, not a
       // relay defect (on a real network they load or fail soft).
       // Only same-origin (relay) failures count here.
       const isExternal = (s) =>

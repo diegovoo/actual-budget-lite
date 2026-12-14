@@ -1,8 +1,8 @@
-# M1+M2 Test Report — actual-relay
+# M1+M2 Test Report: actual-relay
 
 Date: 2026-12-08 (M2.1 addendum: 2026-12-09; M2.2 addendum: 2026-12-09; M2.3 addendum: 2026-12-09; M2.4 addendum: 2026-12-09; M2.5 addendum: 2026-12-09; M2.6 addendum: 2026-12-09; M2.7 addendum: 2026-12-10; M2.8 addendum: 2026-12-10; M2.9 addendum: 2026-12-12; M2.10 addendum: 2026-12-12; M2.11 addendum: 2026-12-13; M2.12 addendum: 2026-12-13; M2.13 addendum: 2026-12-13; M2.14 addendum: 2026-12-13; M2.15 addendum: 2026-12-13). Code: this repository.
 
-## M2.15 addendum (2026-12-13, v0.1.15) — greyed dead buttons
+## M2.15 addendum (2026-12-13, v0.1.15): greyed dead buttons
 
 the maintainer picked Option 2 (grey out dead buttons) on top of the
 M2.14 banners. **Change:** notice script factors the click
@@ -14,7 +14,7 @@ re-applies after SPA navigation/React re-renders. Working
 controls never match the matcher, so are never greyed.
 
 **Caught by the sweep:** first run applied the class with no
-visual effect (computed opacity 1) — `DEAD_CLASS` var was
+visual effect (computed opacity 1), `DEAD_CLASS` var was
 assigned after the first `syncUi()` call, stylesheet read
 `.undefined`. Fixed by declaring it at the top; sweep now
 asserts computed opacity/cursor per button.
@@ -23,7 +23,7 @@ asserts computed opacity/cursor per button.
 **65 PASS** + restore drill OK. Install-rollback **45/45**.
 QEMU E2E all checks (ARM binary 2,676,440 bytes, max glibc
 GLIBC_2.30, SHA-256 in dist/SHA256SUMS). Headless settings
-sweep **298 PASS, 0 FAIL** — every dead button greyed with
+sweep **298 PASS, 0 FAIL**, every dead button greyed with
 computed opacity<1/not-allowed/aria-disabled and no disabled
 attribute (Link bank account keeps the client's own disabled
 state), nav Bank Sync link + Add account asserted not
@@ -35,7 +35,7 @@ normal reloads). Screenshots (Bank Sync + Security with
 greyed buttons) saved with the package in
 `your_files/actual-budget-pi/`. `dist/VERSION` = 0.1.15.
 
-## M2.14 addendum (2026-12-13, v0.1.14) — banners on unimplemented surfaces
+## M2.14 addendum (2026-12-13, v0.1.14): banners on unimplemented surfaces
 
 the maintainer on v0.1.13: Bank Sync calm, no toast. Request: visible
 explanation instead of silent "Not configured" cards, expanded
@@ -60,7 +60,7 @@ SPA navigation and scrolling in/out, exactly-once, fail-safe.
 **Tests:** cargo **56/56**, clippy 0 warnings. Host E2E
 **65 PASS** + restore drill OK. Install-rollback **45/45**.
 QEMU E2E all checks (ARM binary, max glibc GLIBC_2.30).
-Headless settings sweep **235 PASS, 0 FAIL** — every Settings
+Headless settings sweep **235 PASS, 0 FAIL**, every Settings
 page zero toasts/failed requests/pageerrors, each banner
 present exactly once on its surface and absent elsewhere,
 SPA into/out of Bank Sync without reload, Security banner
@@ -70,7 +70,7 @@ saved with the package in `your_files/actual-budget-pi/`.
 ARM binary 2,673,368 bytes, SHA-256 in dist/SHA256SUMS.
 `dist/VERSION` = 0.1.14.
 
-## M2.13 addendum (2026-12-13, v0.1.13) — status dual-auth
+## M2.13 addendum (2026-12-13, v0.1.13): status dual-auth
 
 **Hypothesis checked first:** client sends token in JSON body
 for bank-sync status, stubs header-only -> 401 -> toast.
@@ -94,7 +94,7 @@ validateSession parity); empty/missing/non-JSON body tolerated;
 journal warning with provider + auth-source presence (no token
 values). Audit of other stubs: `GET /api-keys`
 (auth/api-keys.ts) and `GET /secret/:name` (checkSecret) are
-header-token in client source — unchanged. Body-token routes
+header-token in client source, unchanged. Body-token routes
 already dual-auth since v0.1.3.
 
 **Tests:** new body-token-only/invalid/empty-body/header+empty
@@ -109,7 +109,7 @@ still not observed. If it persists on v0.1.13, journal warning
 presence/absence + DevTools Network will name the failing
 request; do not ship another blind fix.
 
-## M2.12 addendum (2026-12-13, v0.1.12) — full settings sweep
+## M2.12 addendum (2026-12-13, v0.1.12): full settings sweep
 
 **Report:** the maintainer installed v0.1.11 (health 0.1.11); Bank Sync
 screenshot showed ONE red toast (down from a stack). He demanded
@@ -136,7 +136,7 @@ authenticated upstream-shape 404 `key not found`.
 **Tests:** cargo **56/56**, clippy 0 warnings. Host E2E
 **65 PASS** + restore drill OK. Install-rollback **45/45**.
 QEMU E2E **all checks passed**. Headless Chromium full sweep
-(`e2e/browser-check-settings.mjs`, new): **170 PASS, 0 FAIL** —
+(`e2e/browser-check-settings.mjs`, new): **170 PASS, 0 FAIL**,
 all Settings pages (General/Security, Schedules, Payees, Tags,
 Rules, Bank Sync, Advanced, Experimental) zero toasts, zero
 failed requests, zero pageerrors; every dead entry point
@@ -149,12 +149,12 @@ hard refresh). Screenshots in /tmp/relay-shots/. ARM binary
 `dist/VERSION` = 0.1.12.
 
 **Not verified:** the maintainer's actual browser profile/budget (E2EE
-on, real data) — simulations used fresh test budgets; Spanish
+on, real data), simulations used fresh test budgets; Spanish
 labels; Actuali. If a toast still appears after two reloads on
 v0.1.12, it is not a Bank Sync status call; browser console /
 relay journal at that moment would identify it.
 
-## M2.11 addendum (2026-12-13, v0.1.11) — Bank Sync page calm + SW activation
+## M2.11 addendum (2026-12-13, v0.1.11): Bank Sync page calm + SW activation
 
 **Diagnosis:** the maintainer installed v0.1.10 (health 0.1.10) and sent
 a screenshot of Settings → Bank Sync: five provider cards
@@ -188,9 +188,9 @@ endpoints unchanged descriptive 404s. (2) Served `sw.js`:
 revision suffix `-relay1` → `-relay2` plus appended
 `skipWaiting()`/`clients.claim()` activation snippet, only
 when the precache pattern is recognised (unrecognised `sw.js`
-served as built — existing no-op test still passes).
+served as built, existing no-op test still passes).
 
-**Tests:** `cargo test --release`: **56 passed, 0 failed** —
+**Tests:** `cargo test --release`: **56 passed, 0 failed**,
 22 unit (SW rewrite: relay2 suffix, snippet appended once,
 v0.1.10 `-relay1` input upgrades, no-op forms unchanged) +
 26 API (new `bank_sync_status_stubs`: per-provider shape,
@@ -204,7 +204,7 @@ updated; version assertions 0.1.11) + 8 sync. Clippy
 relay2+skipWaiting, five status stubs) ending "Restore drill
 OK". Install-rollback: **45/45**. QEMU E2E (ARM binary):
 **all checks passed**. Headless Chromium
-(`e2e/browser-check-banksync.mjs`, new): **28 PASS** —
+(`e2e/browser-check-banksync.mjs`, new): **28 PASS**,
 scenario A fresh profile (login, create budget + account,
 Bank Sync page calm, no toasts, no same-origin HTTP ≥400,
 "Set up"/"Link account" show notice, no wizard); scenario B
@@ -225,7 +225,7 @@ stubs (shape is upstream's, authenticated; Actuali does not
 show this page). the maintainer installs v0.1.11 himself and reloads
 the web client normally once or twice.
 
-## M2.10 addendum (2026-12-12, v0.1.10) — full UI sweep, extended notice coverage
+## M2.10 addendum (2026-12-12, v0.1.10): full UI sweep, extended notice coverage
 
 **Diagnosis:** the maintainer asked for every other UI button/feature not
 backed by the relay to get the same "not built on purpose"
@@ -237,7 +237,7 @@ correctly hidden (multi-user, OpenID login, Electron-only
 Backups), or is external-internet (theme catalog, news, update
 check). The remaining dead entry points were all bank sync:
 "Link account" (account ⋮ menu, Bank Sync page rows, mobile
-list — all open the provider chooser), "Set up bank sync" (Add
+list, all open the provider chooser), "Set up bank sync" (Add
 account modal), "Link bank account" / "Edit setup" (provider
 cards, unreachable while unconfigured), and the account-header
 "Bank Sync" button (only for accounts linked on a previous
@@ -256,7 +256,7 @@ returns a descriptive 404 reason
 implemented segments and mode/metrics keep `not-found`;
 POST /api-keys stays 405. `/relay` page text updated.
 
-**Tests:** `cargo test --release`: **55 passed, 0 failed** —
+**Tests:** `cargo test --release`: **55 passed, 0 failed**,
 22 unit + 25 API (updated: per-segment descriptive reasons in
 `upstream_api_segments_return_json_404_never_html`, bank-sync
 status/secret reasons and new script labels in
@@ -283,12 +283,12 @@ SHA-256
 `dist/` 57 MB, `dist/VERSION` = 0.1.10.
 
 **Not verified (needs the live UI on the maintainer's install):** same
-as M2.9 — interception + toast in the real app/themes/mobile
+as M2.9, interception + toast in the real app/themes/mobile
 layout, service-worker update flow, Spanish labels (English
 matching only, fail-safe). Nothing was deployed to the Pi;
 the maintainer installs v0.1.10 himself (instead of v0.1.9).
 
-## M2.9 addendum (2026-12-12, v0.1.9) — fail-safe UI notice for dead buttons
+## M2.9 addendum (2026-12-12, v0.1.9): fail-safe UI notice for dead buttons
 
 **Diagnosis:** v0.1.8 (installed 2026-12-12, E2EE on) left the
 Bank Sync provider cards and the OpenID button looking
@@ -304,7 +304,7 @@ swallows the relay's `reason`; only OpenID interpolates it.
 
 **Fix:** two complementary, fail-safe layers. (1) `/openid/*`
 404s carry reason `openid-not-built-into-this-relay` (never
-HTTP 500 — the client forces that reason to "internal"), so the
+HTTP 500, the client forces that reason to "internal"), so the
 UI shows "(ref: openid-not-built-into-this-relay)". (2)
 Click-interception injection: `index.html` is served with
 `<script src="/relay-notice.js" defer>` inserted before
@@ -320,21 +320,21 @@ English label, provider name in an ancestor), OpenID
 (`#start-using`, label fallback) and "Add key"; on a match it
 stops the click before React sees it and shows a toast outside
 `#root`. No React DOM mutated. If a future client renames the
-labels, nothing matches and behaviour reverts to pre-v0.1.9 —
+labels, nothing matches and behaviour reverts to pre-v0.1.9,
 no rebuild needed at upgrade time.
 
-**Tests:** `cargo test --release`: **55 passed, 0 failed** —
+**Tests:** `cargo test --release`: **55 passed, 0 failed**,
 22 unit (incl. 4 new transform tests: injection before
 `</head>` + idempotent, no-`</head>` no-op, sw revision
 rewrite + idempotent, `revision:null`/absent/unterminated
 no-ops) + 25 API (incl. 2 new: `relay_notice_injection_and_
-openid_reason` — OpenID enable/config/disable 404 with the
+openid_reason`, OpenID enable/config/disable 404 with the
 descriptive reason, `/secret` keeps `not-found`, injection +
 `no-cache` on `/`, `/index.html`, `/login`, deep link, on-disk
 `web/index.html`/`web/sw.js` untouched, script served as
 JavaScript with the label/id matchers, served `sw.js` exactly
 7 bytes longer than on disk, favicon still served;
-`relay_notice_transforms_noop_on_unrecognised_client` —
+`relay_notice_transforms_noop_on_unrecognised_client`,
 synthetic no-`</head>` index and pattern-less/`revision:null`
 sw.js served byte-identical) + 8 sync. Clippy
 `--release --all-targets`: 0 warnings. Host E2E
@@ -359,11 +359,11 @@ capture-phase interception + toast behaviour in the real app
 (React root listener ordering, themes, mobile layout);
 service-worker update flow end-to-end on the existing install,
 incl. the one-time "update ready" prompt and iOS Safari SW
-quirks; exact Spanish labels (English matching only — switching
+quirks; exact Spanish labels (English matching only, switching
 UI language disables interception, fail-safe). Nothing was
 deployed to the Pi; the maintainer installs v0.1.9 himself.
 
-## M2.8 addendum (2026-12-10, v0.1.8) — relay UI: API-keys stub + /relay info page
+## M2.8 addendum (2026-12-10, v0.1.8): relay UI: API-keys stub + /relay info page
 
 **Diagnosis:** the relay UI inventory
 (`../files/relay-ui-unimplemented-features.md`, 2026-12-10) found
@@ -371,7 +371,7 @@ Settings → Security shows a red "Failed to load API keys. Please
 try again." banner on every visit (GET /api-keys 404'd), and
 there is no honest place in the app that says what the relay
 does not do (no bank sync, no API keys, no OpenID, no
-multi-user). No server setting can hide those rows — only page
+multi-user). No server setting can hide those rows, only page
 injection can, and that was deliberately not built (see below).
 
 **Fix:** (1) `GET /api-keys` is now a stub returning upstream's
@@ -380,11 +380,11 @@ empty-list shape `{"status":"ok","data":[]}`, authenticated with
 (verified against upstream 26.12.0 `api-keys.ts`); the client
 then renders its own "No API keys found for this budget." empty
 state. POST stays 405 JSON (`method-not-allowed`), DELETE stays
-404 JSON — never a fake key. (2) `GET /relay` returns a small
+404 JSON, never a fake key. (2) `GET /relay` returns a small
 script-free HTML page (unauthenticated, like `/info`) naming the
 unsupported features, with a link back to `/`.
 
-**Tests:** `cargo test --release`: **49 passed, 0 failed** — 18
+**Tests:** `cargo test --release`: **49 passed, 0 failed**, 18
 unit + 23 API (incl. the new `api_keys_stub_and_relay_page`: 401
 without a token, 200 + `{"status":"ok","data":[]}` with one,
 trailing-slash stub, POST 405, DELETE 404, `/relay` 200 HTML
@@ -400,34 +400,34 @@ client. ARM binary 2,634,072 bytes, SHA-256
 `021d58babccfb951058c82b58fff0cf8a4e303d75a098b497f36d16cd066bd5d`.
 
 **Deliberately NOT done:** the banner/button injection
-(inventory approach 3) — hiding Bank Sync / OpenID buttons
+(inventory approach 3), hiding Bank Sync / OpenID buttons
 inside the React UI needs a `MutationObserver` script plus
 service-worker cache handling and re-verification on every
 Actual upgrade, so it stays the maintainer's call. Patching the built web
-files directly was not done either. Includes all of v0.1.7 —
+files directly was not done either. Includes all of v0.1.7,
 install v0.1.8 instead of v0.1.7 if that is not installed yet.
 
-## M2.7 addendum (2026-12-10, v0.1.7) — round-4 audit fixes, "do first" five
+## M2.7 addendum (2026-12-10, v0.1.7): round-4 audit fixes, "do first" five
 
 **Diagnosis:** the round-4 usage audit
 (`../files/relay-usage-audit-round4.md`, connection + upgrade
 reinforcement) found no blocker, but re-opened two earlier fixes
-as partial and raised two items to MEDIUM: (1) R4-M1 — the v0.1.5
+as partial and raised two items to MEDIUM: (1) R4-M1, the v0.1.5
 clock fix (`time-sync.target` in the unit) probably never bit,
 because that target is reached as soon as timesyncd *starts*,
 not when the clock is synced; only `systemd-time-wait-sync`
-actually waits. (2) R4-M13 — change-password did the hash update
+actually waits. (2) R4-M13, change-password did the hash update
 and the session revocation as two separate lock acquisitions,
 leaving a crash window where the password had changed but old
-sessions stayed valid. (3) R4-M2 — the upload route capped every
+sessions stayed valid. (3) R4-M2, the upload route capped every
 upload at 20 MB at the axum layer, so a 21 MB budget failed even
 though upstream allows 50 MB for `application/encrypted-file`
 uploads (and the official client sends every upload with that
 content type); the 413 was axum plain text, not JSON (R4-L1).
-(4) R4-M9 — `/api-keys` (and every other upstream first segment
+(4) R4-M9, `/api-keys` (and every other upstream first segment
 the relay does not implement) returned 200 `text/html`
 (`index.html`), and the web client's Settings → API keys page
-does `response.json()` on the reply. (5) R4-M4 + R4-M5 — rollback
+does `response.json()` on the reply. (5) R4-M4 + R4-M5, rollback
 covered only 2 of ~10 install failure points (health wait +
 version check), never saved the service file, backup timer or
 backup.sh, and never verified what it restored.
@@ -435,12 +435,12 @@ backup.sh, and never verified what it restored.
 **Fix:** (1) `install.sh` enables
 `systemd-time-wait-sync.service` where it exists (checked with
 `systemctl cat`, non-fatal if enabling fails), and
-`actual-relay.service` adds it to `After=`/`Wants=` — a
+`actual-relay.service` adds it to `After=`/`Wants=`, a
 Wants/After on a unit that does not exist is a harmless no-op,
 so installs on systems without it keep working. The no-network
 behaviour is documented in README and in the service file:
 with no network at boot the relay does not start at all until
-NTP syncs the clock (deliberate — a wrong clock fails every
+NTP syncs the clock (deliberate, a wrong clock fails every
 sync with `clock-drift` anyway). Verified the unit's semantics
 on the build host (systemd 255: oneshot,
 `TimeoutStartSec=infinity`, `Before=time-sync.target`,
@@ -466,14 +466,14 @@ every first segment upstream mounts in `app.ts` (26.12.0):
 `account`, `sync`, `admin`, `api-keys`, `gocardless`,
 `simplefin`, `pluggyai`, `akahu`, `enablebanking`, `secret`,
 `cors-proxy`, `openid`, `mode`, `metrics`, `info`, `health`
-— verified against the pinned 26.12.0 source. New API test
+verified against the pinned 26.12.0 source. New API test
 `upstream_api_segments_return_json_404_never_html` covers all
 18 paths (incl. `/api-keys/` with trailing slash); the SPA
 fallback test still proves `/login` and `/budget/<id>` serve
 `index.html`. (5) `install.sh` now guards every critical step
-with explicit `|| fail_with_rollback` — POSIX sh (dash) has no
+with explicit `|| fail_with_rollback`, POSIX sh (dash) has no
 ERR trap (`trap: ERR: bad trap`, verified on the build host),
-so a trap was not an option — and rollback saves/restores
+so a trap was not an option, and rollback saves/restores
 `.prev` copies of the service file, backup service + timer and
 `backup.sh`, then verifies the restored `/health` version
 against the version captured before the install started
@@ -505,37 +505,37 @@ both old tokens 401, re-login works; 21 MB encrypted upload
 succeeds, 21 MB plain and 51 MB encrypted uploads 413 JSON
 `file-too-large`; all 11 upstream first segments (+
 `/api-keys/`) return 404 JSON `not-found`, never HTML; `/login`
-and `/` still serve the SPA — **38/38 checks passed**. No relay
+and `/` still serve the SPA, **38/38 checks passed**. No relay
 process left running. QEMU E2E was not re-run for M2.7 (same
 rebuild path as before; new behaviour covered by the API tests,
 host E2E and the live host check). Still Pi-only to prove: the
 post-power-cut clock behaviour (R4-M1/R4-M15), Tailscale Serve
 behaviour, and real Pi timings.
 
-## M2.6 addendum (2026-12-09, v0.1.6) — round-3 audit fixes
+## M2.6 addendum (2026-12-09, v0.1.6): round-3 audit fixes
 
 **Diagnosis:** the round-3 usage audit
 (`../files/relay-usage-audit-round3.md`, production-readiness:
 recover from backups, survive power cuts and bad upgrades, stay
 secure, keep encryption working) ranked one finding as needed
-before production-ready: (1) §1 — `change_password` only
+before production-ready: (1) §1, `change_password` only
 updated the password hash; every existing session token stayed
 valid forever, so a password changed because it leaked did not
 lock out a stolen token, and there was no "revoke all" anywhere
 else. Upstream deletes every password session in the same
 transaction as the password update
 (`accounts/password.js:156-193`), including the caller's own.
-(2) §2 — backups had no integrity check: a silently bit-rotted
+(2) §2, backups had no integrity check: a silently bit-rotted
 archive passes `tar -tzf` and is only discovered mid-restore.
-(3) §3 — the restore drill existed but nothing ran it, so a
+(3) §3, the restore drill existed but nothing ran it, so a
 `backup.sh` change could silently break the restore again.
-(4) §4 — `build.sh` did `rm -rf dist` before re-assembly, so a
-failed build left no package on the build machine. (5)/(6) —
+(4) §4, `build.sh` did `rm -rf dist` before re-assembly, so a
+failed build left no package on the build machine. (5)/(6),
 the 20 MB export cap consequence and the expected sync-log
 growth were undocumented.
 
 **Fix:** (1) new `delete_all_sessions()` in `src/account_db.rs`
-(`DELETE FROM sessions` — the relay has no OpenID and no API
+(`DELETE FROM sessions`, the relay has no OpenID and no API
 keys, so every session is a password session, exactly
 equivalent to upstream's `DELETE … WHERE auth_method =
 'password'`), called in `change_password` after
@@ -548,7 +548,7 @@ and the restore procedure now verifies with `sha256sum -c`
 before extracting and refuses to restore on a mismatch; the
 restore drill checks that the good checksum passes and a
 tampered copy fails. (3) `e2e/e2e.py` now runs
-`restore-drill.py` as its final step (host only — the drill
+`restore-drill.py` as its final step (host only, the drill
 runs the x86_64 binary, so it is skipped under QEMU). (4)
 `build.sh` assembles `dist.new/` and swaps it in on success
 (`mv dist dist.old; mv dist.new dist; rm -rf dist.old`), so a
@@ -565,14 +565,14 @@ rate-limit changes (needs the real Pi).
 
 **Tests:** `cargo test --release` **44/44 PASS** (17 unit + 19
 API + 8 sync; new test `change_password_invalidates_all_sessions`
-— login twice, change password with token 1, both tokens 401
+login twice, change password with token 1, both tokens 401
 afterwards, re-login works; the four hardcoded `0.1.5` version
 assertions in `tests/api.rs` were updated to `0.1.6` with the
-bump — no behaviour change). `cargo clippy --release
+bump, no behaviour change). `cargo clippy --release
 --all-targets`: **0 warnings**. Host E2E (`e2e/e2e.py`, now
 including the restore drill as its final step): **all checks
 passed**. Restore drill (`e2e/restore-drill.py`): **23/23 checks
-passed** (was 19/19 — four new checks: `.sha256` written,
+passed** (was 19/19, four new checks: `.sha256` written,
 `sha256sum -c` passes for the untouched archive and fails for a
 tampered copy, checksum verified before extract). Live check
 against the host binary on port 5007 (temp data dir, test
@@ -584,22 +584,22 @@ rebuilt the same way as before). Nothing was touched on the
 live Pi or any real budget; the final budget was never used in
 any test.
 
-## M2.5 addendum (2026-12-09, v0.1.5) — round-2 audit fixes
+## M2.5 addendum (2026-12-09, v0.1.5): round-2 audit fixes
 
 **Diagnosis:** the round-2 usage audit
 (`../files/relay-usage-audit-round2.md`) passed all five areas
 (two-device editing, backup restore, long-run Pi life, security,
 upgrade/rollback) in v0.1.4 and found three MEDIUM gaps in the
-procedures around the relay. (1) §7 — the documented restore
+procedures around the relay. (1) §7, the documented restore
 procedure did not roll back after an unclean shutdown: a stale
 `account.sqlite-wal` replayed post-backup writes over the
 restored database, resurrecting budgets created after the
-backup (proven live in the audit). (2) §8 — the Pi has no
+backup (proven live in the audit). (2) §8, the Pi has no
 real-time clock; after a power cut it boots with a wrong clock
 until NTP syncs, and the relay's 5-minute drift gate rejects
 legitimate syncs as `clock-drift`; the unit only waited for
 `network-online.target`, which does not guarantee time sync.
-(3) §10 — `install.sh` overwrote the binary in place with no
+(3) §10, `install.sh` overwrote the binary in place with no
 backup of the old one and never compared `/health`'s version
 with the package being installed, so a bad upgrade left the
 relay restart-looping until the old tarball was reinstalled by
@@ -619,41 +619,41 @@ the service itself before copying, keeps the running binary as
 `actual-relay.prev` and the web client as `web.prev`, and
 after starting compares `/health`'s version with the `VERSION`
 file `build.sh` now writes into `dist/` (taken from
-`Cargo.toml`); on a mismatch — or if the relay never comes up
-— it restores the `.prev` copies, restarts, and exits non-zero.
+`Cargo.toml`); on a mismatch, or if the relay never comes up
+it restores the `.prev` copies, restarts, and exits non-zero.
 `install.sh` still only `mkdir -p`s and `chown`s `/data` and
 never touches the password. The LOW items from round 2 were
 deliberately NOT done in v0.1.5 (backup checksums, log growth,
 watchdog, rate-limit header, session expiry, `build.sh`
-`dist/` handling) — they are recorded in the round-2 report
+`dist/` handling), they are recorded in the round-2 report
 for a later release.
 
 **Tests:** `cargo test --release` **43/43 PASS** (17 unit + 18
 API + 8 sync; the two hardcoded `0.1.4` version assertions in
-`tests/api.rs` were updated to `0.1.5` with the bump — no
+`tests/api.rs` were updated to `0.1.5` with the bump, no
 behaviour change). `cargo clippy --release --all-targets`: **0
 warnings**. Host E2E (`e2e/e2e.py`): **all checks passed**.
 New restore drill (`e2e/restore-drill.py`): **19/19 checks
-passed** — backup, add a budget, SIGKILL leaving a WAL,
+passed**, backup, add a budget, SIGKILL leaving a WAL,
 restore per the fixed procedure, only the pre-backup budget
 listed (no WAL resurrection), login with the original
 password, info/download/sync for the restored budget correct,
 post-backup budget's download fails. New install rollback
 test (`e2e/install-rollback-test.sh`, real `install.sh`
 against temp dirs with stubbed systemctl/curl/file/id/chown):
-**16/16 checks passed** — fresh install (version check
+**16/16 checks passed**, fresh install (version check
 passes), version-mismatch upgrade (non-zero exit, binary +
 web restored from `.prev`), relay-never-comes-up upgrade
 (non-zero exit, rollback restores previous). Unit file
 verified with `systemd-analyze verify`: the only complaint is
 the missing `/opt/actual-relay/actual-relay` binary on the
-build machine (expected — it is installed on the Pi, not
+build machine (expected, it is installed on the Pi, not
 here); no syntax errors. Live check against the host binary
 on port 5007 (temp data dir, test budget only): `/health`
 version `0.1.5`, `/info` `build.version` `26.12.0` +
 `relayVersion` `0.1.5`, bootstrap/login/upload/list all OK.
 QEMU E2E was **not** re-run for M2.5 (ARM binary rebuilt the
-same way as before; no Rust code changed in this release —
+same way as before; no Rust code changed in this release,
 only scripts, the unit file, tests and docs). **Still needs
 the real Pi to prove:** the `time-sync.target` wait after a
 real power cut (does the service start only once the clock is
@@ -672,40 +672,40 @@ ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
 the new `VERSION` file; packaged service still `--host
 127.0.0.1`).
 
-## M2.4 addendum (2026-12-09, v0.1.4) — five-area audit fixes
+## M2.4 addendum (2026-12-09, v0.1.4): five-area audit fixes
 
 **Diagnosis:** the usage audit (`../files/relay-usage-audit.md`,
 all five areas the maintainer uses) found all five areas passing in
-v0.1.3, plus one medium and four low gaps. (1) MEDIUM — `GET
+v0.1.3, plus one medium and four low gaps. (1) MEDIUM, `GET
 /info` reported the relay version (`0.1.3`), so Actuali's
 `ServerVersion.isAtLeast` thought the server was ancient and
 silently suppressed payee-location (≥26.4.0) and account-group
-(≥26.9.0) writes — no error, those edits just never synced.
+(≥26.9.0) writes, no error, those edits just never synced.
 Verified against the pinned upstream source: loot-core
 `main.ts:88` reads only `info.build.version`, and upstream
 `/info` (`app.ts`) returns exactly
 `{"build":{"name","description","version"}}`, so an extra
-top-level field is ignored by the clients. (2) LOW — deleting
+top-level field is ignored by the clients. (2) LOW, deleting
 an already-gone budget returned 400 JSON, but Actuali maps to
 `fileNotFound` only on the exact plain-text body
 `file-not-found` (upstream `app-sync.ts` via
-`verifyFileExists` sends exactly that). (3) LOW — 401s omitted
+`verifyFileExists` sends exactly that). (3) LOW, 401s omitted
 upstream's `details: "token-not-found"`
 (`validate-user.ts:23-24`), so a dead token was not treated as
-expired. (4) LOW — re-upload without `X-Actual-Group-Id` was
+expired. (4) LOW, re-upload without `X-Actual-Group-Id` was
 accepted while a group existed; upstream
 (`validation.ts validateUploadedFile`) rejects it 400
 `file-has-reset`. Gap 5 (non-JSON bodies get plain-text axum
 rejections) was deliberately NOT fixed: real clients always
 send JSON, and fixing it would mean re-plumbing every `Json`
-extractor. Gap 6 (`/api-keys`) is out of scope — the maintainer does
+extractor. Gap 6 (`/api-keys`) is out of scope, the maintainer does
 not use API keys.
 
 **Fix:** `GET /info` now returns `build.version: "26.12.0"`
 (via the `ACTUAL_CLIENT_VERSION` const, the pinned web-client
 version) plus a top-level `"relayVersion": "0.1.4"` field;
 `build.name` stays `"actual-relay"` and `/health` still
-reports the relay version — both versions stay visible, per
+reports the relay version, both versions stay visible, per
 the maintainer's preference. `delete_user_file` returns HTTP 400 with
 the plain-text body `file-not-found` for unknown, invalid or
 already-deleted fileIds; a missing fileId still 422s with JSON
@@ -718,7 +718,7 @@ group is null, a header-less re-upload is accepted and mints a
 fresh group.
 
 **Tests:** `cargo test --release` **43/43 PASS** (17 unit + 18
-API + 8 sync; was 42/42 — new test is `audit_fixes_v0_1_4`:
+API + 8 sync; was 42/42, new test is `audit_fixes_v0_1_4`:
 `/info` build.version `26.12.0` and relayVersion `0.1.4`,
 `/health` version `0.1.4`; 401s carry details
 `token-not-found`; re-upload without a group header is
@@ -731,7 +731,7 @@ warnings**. Host E2E (`e2e/e2e.py`): **all checks passed**.
 Live check against the host binary on port 5007 (temp data
 dir, test budget only): `/info` and `/health` versions as
 above; 401 details; re-upload group behaviour; delete
-plain-text behaviour — all verified live. QEMU E2E was **not**
+plain-text behaviour, all verified live. QEMU E2E was **not**
 re-run for M2.4 (ARM binary rebuilt the same way as
 M1+M2/M2.1/M2.2/M2.3; the new behaviour is covered by the API
 tests, host E2E and the live host check). Nothing was touched
@@ -745,7 +745,7 @@ the maintainer's final budget id
 ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
 `dist/` reassembled (57 MB total, same layout as v0.1.3).
 
-## M2.3 addendum (2026-12-09, v0.1.3) — body-token auth fix (E2EE enable, rename, delete)
+## M2.3 addendum (2026-12-09, v0.1.3): body-token auth fix (E2EE enable, rename, delete)
 
 **Diagnosis:** enabling E2EE in Actual 26.12.0 failed with "You are
 not logged in." Verified against the pinned upstream source
@@ -774,7 +774,7 @@ cause; every endpoint and body shape above was re-verified from
 the upstream source, not taken on trust.)
 
 **Fix:** `require_session_with_body_token(state, headers,
-body_token)` in `src/handlers.rs` — prefers a valid header token,
+body_token)` in `src/handlers.rs`, prefers a valid header token,
 otherwise validates the JSON body token against the sessions
 table (never trusted unvalidated); invalid/missing token in
 either place returns the same 401 JSON. Added a `token` field to
@@ -787,11 +787,11 @@ header-authenticated upstream too and stay header-only; logout
 already read the body token. No auth weakened.
 
 **Tests:** `cargo test --release` **42/42 PASS** (17 unit + 17
-API + 8 sync; was 41/41 — new test is
+API + 8 sync; was 41/41, new test is
 `body_token_auth_m2_3`: each affected endpoint 200 with only the
 body token, 200 with only the header token, 401 JSON with no
 token and with a bogus body token, invalid header + valid body
-token still 200; state verified — create-key then get-key
+token still 200; state verified, create-key then get-key
 returns the new key id/salt/test, rename sticks in the file
 list, reset clears the group id, delete marks the file deleted
 and change-password/server-prefs work with only the body token).
@@ -815,7 +815,7 @@ only). the maintainer's final budget id
 ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
 `dist/` reassembled (57 MB total, same layout as v0.1.2).
 
-## M2.2 addendum (2026-12-09, v0.1.2) — Actuali login fix + DeepSeek review fixes
+## M2.2 addendum (2026-12-09, v0.1.2): Actuali login fix + DeepSeek review fixes
 
 **Diagnosis (Actuali):** v0.1.1 was installed on the Pi (health
 0.1.1, web works on laptop + iPhone) but Actuali
@@ -830,7 +830,7 @@ $0.method == "password" && $0.isActive }`; Connect runs
 `login(password:)` `if passwordLoginActive`, and the password
 field is shown only when `availableLoginMethods.isEmpty ||
 passwordLoginActive || requiresServerPassword`. v0.1.1 returned
-`[{"method":"password"}]` — no `active` — so `isActive` was
+`[{"method":"password"}]`, no `active`, so `isActive` was
 false, login was never attempted, and after the probe the
 non-empty list hid the password field. That matches the maintainer's
 symptom exactly. Actuali's own password-only fallback is
@@ -840,7 +840,7 @@ active: 1)`, and loot-core's needs-bootstrap fallback is
 
 **Fix (active flag):** `GET /account/login-methods` and `GET
 /account/needs-bootstrap` now return the full object
-`{"method":"password","displayName":"Password","active":1}` —
+`{"method":"password","displayName":"Password","active":1}`,
 `active` is the JSON integer 1, NOT a boolean (Actuali decodes
 it as `Int?`; a boolean would fail decoding the same way).
 
@@ -860,16 +860,16 @@ trailing slash, preserves `/` and query strings.
 method → 405 JSON `method-not-allowed` via
 `method_not_allowed_fallback`), never `index.html`. Non-API
 deep links (`/login`, `/budget/<id>`) still serve the SPA.
-3. `GET /account/server-prefs` added (app-compat — upstream
+3. `GET /account/server-prefs` added (app-compat, upstream
 `app-account.js` has only POST; returns
 `{"status":"ok","data":{"prefs":{}}}`, authenticated; relay
 stores no prefs). POST with a valid prefs object still works;
 POST `{}` still returns 400 `invalid-prefs` (existing behaviour).
-4. `GET /info` added — upstream `app.ts` L156-229 verified
+4. `GET /info` added, upstream `app.ts` L156-229 verified
 2026-12-09: `{"build":{"name","description","version"}}` from
 the sync-server package.json; the relay returns the same shape
 with its own Cargo name/description/version. `GET
-/admin/owner-created/` added — upstream `app-admin.js` L60-67
+/admin/owner-created/` added, upstream `app-admin.js` L60-67
 verified: `res.json(ownerCount > 0)`, bare JSON boolean; the
 relay returns bare `true` (single-user, admin is the owner),
 registered with and without the trailing slash.
@@ -879,7 +879,7 @@ registered with and without the trailing slash.
 `-C /` (would extract to `/server-files/...`). Now `-C /data`
 (same fix noted in README). Verified by listing a real backup
 archive produced by `backup.sh` (`./server-files/account.sqlite`,
-`./user-files/`) and extracting it to a scratch dir — no restore
+`./user-files/`) and extracting it to a scratch dir, no restore
 was run.
 6. Service bind host: the packaged `actual-relay.service` now
 says `--host 127.0.0.1` instead of `0.0.0.0`, matching the maintainer's
@@ -890,7 +890,7 @@ messages updated to match. Nothing was changed on the live Pi
 or in `/data` by this build; the maintainer deploys.
 
 **Tests:** `cargo test --release` **41/41 PASS** (17 unit + 16
-API + 8 sync; was 39/39 — new API tests are
+API + 8 sync; was 39/39, new API tests are
 `login_methods_active_int_info_and_owner_created_m2_2`:
 login-methods `active` is a JSON number equal to 1 and NOT a
 boolean, needs-bootstrap returns the same full method object,
@@ -926,13 +926,13 @@ live host check).
 ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
 `dist/` reassembled (57 MB total, same layout as v0.1.1).
 
-## M2.1 addendum (2026-12-09, v0.1.1) — iPhone-app fix
+## M2.1 addendum (2026-12-09, v0.1.1): iPhone-app fix
 
 **Diagnosis (verified by the maintainer with curl, 2026-12-09):** the iPhone
 app calls `GET /account/get-user`. The relay had no such route, so
 the request fell through to the SPA fallback and returned 200
 `text/html` (`index.html`); the app reports that as "the server
-responded with a login page instead of data — it looks like it's
+responded with a login page instead of data, it looks like it's
 behind an authentication proxy". `GET /account/validate` and `GET
 /sync/list-user-files` without a token correctly returned 401 JSON.
 
@@ -941,8 +941,8 @@ JSON user object as `GET /account/validate`
 (`{"status":"ok","data":{"validated":true,"userName":"","permission":"ADMIN","userId":"admin","displayName":null,"loginMethod":"password","passwordNeedsUpgrade":false,"prefs":{}}}`),
 requiring a valid `X-Actual-Token` (401 JSON `unauthorized`
 without one). Upstream `app-account.js` (master, read 2026-12-09)
-has **no** `/get-user` route — the user object there comes from
-internal `getUserInfo` used by `/validate` — so this is an
+has **no** `/get-user` route, the user object there comes from
+internal `getUserInfo` used by `/validate`, so this is an
 app-only endpoint implemented to the `/validate` shape, not
 claimed as upstream. Also added upstream-verified `GET
 /account/login-methods` (`{"status":"ok","methods":[{"method":"password"}]}`,
@@ -954,7 +954,7 @@ server prefs, so it is a no-op). SPA fallback for unknown paths
 is unchanged.
 
 **Tests:** `cargo test --release` **39/39 PASS** (17 unit + 14 API +
-8 sync; was 38/38 — the new API test is
+8 sync; was 38/38, the new API test is
 `get_user_login_methods_and_server_prefs_m2_1`: get-user with token
 returns the validate-identical object, without/bogus token returns
 401 JSON and never HTML, login-methods returns
@@ -973,7 +973,7 @@ covered by the unit/API tests and the host E2E).
 ELF 32-bit ARM EABI5, max glibc **GLIBC_2.30** (≤ 2.31 pin).
 `dist/` reassembled (57 MB total, same layout as v0.1.0).
 (the only build; the parallel `relay/` build was merged into this
-one on 2026-12-08 and then deleted — see §7 of the M0 report
+one on 2026-12-08 and then deleted, see §7 of the M0 report
 history in git, summarised below).
 
 ## What was built
@@ -986,7 +986,7 @@ Rust binary (`actual-relay` 0.1.0, M1+M2) serving on port 5006:
 - Budget files: `GET /sync/list-user-files`,
   `GET /sync/download-user-file`, `POST /sync/upload-user-file`
   (20 MB limit, atomic temp-file + rename + fsync, UUID file ids)
-- **M1 sync: `POST /sync/sync`** — prost-generated protobuf types
+- **M1 sync: `POST /sync/sync`**, prost-generated protobuf types
   from `proto/sync.proto`; HLC timestamps (MurmurHash3-x86-32);
   Merkle trinary trie (insert/diff/prune/build); `serializeValue`
   (`0:`/`N:`/`S:`); one SQLite transaction per sync batch; raw
@@ -999,7 +999,7 @@ Rust binary (`actual-relay` 0.1.0, M1+M2) serving on port 5006:
   (owner-only), `POST /sync/reset-user-file`,
   `POST /sync/user-get-key` / `POST /sync/user-create-key`
   (owner-only; upstream semantics verified from `app-sync.ts`)
-- Static serving of `web/` at `/` (still the placeholder page —
+- Static serving of `web/` at `/` (still the placeholder page,
   the real v26.12.0 client build is in progress, see §6)
 - `backup.sh` + daily 03:00 systemd timer (online SQLite backups,
   newest 7 kept); systemd unit `Restart=always`,
@@ -1011,7 +1011,7 @@ Rust binary (`actual-relay` 0.1.0, M1+M2) serving on port 5006:
 No bank-sync code/routes/tokens anywhere. No access to the maintainer's
 home server; all tests used fresh, random-bytes test budgets only.
 
-## 1. `cargo test --release` — 39/39 PASS (38/38 at M1+M2; +1 M2.1 test, 2026-12-09)
+## 1. `cargo test --release`: 39/39 PASS (38/38 at M1+M2; +1 M2.1 test, 2026-12-09)
 
 Command: `cargo test --release` (rustc 1.100.1, x86_64);
 `cargo clippy --release --all-targets`: **0 warnings**.
@@ -1083,7 +1083,7 @@ and a `SyncResponse`; the fixtures live in
   `"2015-04-24T22:23:42.123Z-1000-0123456789ABCDEF" → 2838536857`.
 - Merkle root hash for the five-timestamp oracle set is
   **1,542,024,247** (signed i32); diff against the first four is
-  **1,796,722,560,000 ms**; diff against itself is null — all
+  **1,796,722,560,000 ms**; diff against itself is null, all
   matching the JS library.
 - The Rust trie built from the same five timestamps, pruned
   (`n = 2`), serialises to the **exact JSON string** the JS
@@ -1109,7 +1109,7 @@ and a `SyncResponse`; the fixtures live in
   the same timestamps.
 - Conflicting edits: two envelopes for the same dataset/row/column
   with different timestamps/values are **both stored** and returned
-  in timestamp order — last-writer-wins is the *client's* job
+  in timestamp order, last-writer-wins is the *client's* job
   (upstream `loot-core`), the relay must not drop either. No data
   lost.
 - Encrypted envelopes round-trip **byte-identically** (ciphertext
@@ -1130,15 +1130,15 @@ and a `SyncResponse`; the fixtures live in
   `fileId-required`, delete → list shows `deleted: 1`, sync →
   `file-not-found`, second delete → 400.
 
-## 2. Host end-to-end (real binary + HTTP, `e2e/e2e.py`) — 36/36 PASS
+## 2. Host end-to-end (real binary + HTTP, `e2e/e2e.py`): 36/36 PASS
 
 Server started from `target/release/actual-relay`, port 5006,
 fresh temp data dir; test budget = random bytes. Same script
-(`RELAY_QEMU=1`) runs the ARM binary under QEMU — see §4.
+(`RELAY_QEMU=1`) runs the ARM binary under QEMU, see §4.
 
 | Step | Result |
 |---|---|
-| `GET /health` | `{"milestone":"M1+M2","sync":"implemented",...}` |
+| `GET /health` | `{"milestone":"M1+M2","sync":"implemented"...}` |
 | Real web client at `/` | `index.html` is the real Actual app (`<title>Actual</title>`), COOP `same-origin`, COEP `require-corp`, CSP present; entry bundle 200 (>100 KB); `sql-wasm.wasm` 200; SPA fallback `/login` → index.html |
 | Bootstrap / login | 200, token issued |
 | Upload test budget (fixture file/group ids) | `{"status":"ok","groupId":"22222222-…"}` |
@@ -1148,16 +1148,16 @@ fresh temp data dir; test budget = random bytes. Same script
 | **SIGKILL → restart → re-sync** | health ok, login ok, messages **still 2**, encrypted bytes verbatim; `file-key-mismatch` correctly enforced until blob re-uploaded encrypted |
 | Delete file → sync | 200, then 400 `file-not-found` |
 
-## 2b. Real browser check (`e2e/browser-check.mjs`) — 11/11 PASS
+## 2b. Real browser check (`e2e/browser-check.mjs`): 11/11 PASS
 
-Headless Google Chrome 158 (stock .deb, extracted — the bundled
+Headless Google Chrome 158 (stock .deb, extracted, the bundled
 Hatch Chromium refuses to start here: "Hatch WebGL domain policy
 is required") driving the real v26.12.0 client against the host
 relay via Playwright:
 
 - Relay comes up; bootstrap + login via API.
 - Page loads; **`window.crossOriginIsolated === true`** (COOP +
-  COEP are doing their job — the client's SharedArrayBuffer
+  COEP are doing their job, the client's SharedArrayBuffer
   SQLite worker can start).
 - Sign-in screen shows "Using server: http://127.0.0.1:5006";
   password login works; "Welcome to Actual" + budget list renders.
@@ -1167,9 +1167,9 @@ relay via Playwright:
 - No same-origin console errors, no failed same-origin requests.
   (The app also pings api.github.com / raw.githubusercontent.com
   for update/news checks; those fail in this sandbox without
-  internet and are ignored — they are not relay traffic.)
+  internet and are ignored, they are not relay traffic.)
 
-## 3. Cross-compile for Pi Zero W — PASS
+## 3. Cross-compile for Pi Zero W: PASS
 
 Toolchain: Rust 1.100.1, `cargo-zigbuild` 0.24.1, zig
 0.18.0-dev.1452, glibc pinned to 2.31
@@ -1181,7 +1181,7 @@ Finished `release` profile in ~46s (incremental; clean build ~1m 58s in M0)
 ```
 
 Binary: `target/arm-unknown-linux-gnueabihf/release/actual-relay`
-(also in `dist/actual-relay` with `SHA256SUMS`) —
+(also in `dist/actual-relay` with `SHA256SUMS`),
 **2,604,376 bytes**, stripped, SHA-256
 `5d0cef1f712b3e69a337395287d81c55eee8fe00a16a2cba8298b0fac6487930`.
 `file`: `ELF 32-bit LSB pie executable, ARM, EABI5, stripped`,
@@ -1196,7 +1196,7 @@ Size vs M0 (2,532,056 B): +72,320 B for prost/protobuf,
 the Merkle/CRDT code, the M2 endpoints, the sync store and the
 security-headers middleware.
 
-## 4. ARM binary under QEMU — PASS (same 36 checks as host)
+## 4. ARM binary under QEMU: PASS (same 36 checks as host)
 
 `qemu-arm-static` 7.2.0 with a Debian
 Bullseye `libc6` 2.31 armhf sysroot, port 5006. The ARM binary
@@ -1206,7 +1206,7 @@ fetch → M2 endpoints → **SIGKILL → restart → re-sync converges**
 → delete), 36/36.
 
 Known qemu quirk (re-verified in M0): `qemu-arm-static -cpu
-arm1176` segfaults immediately at startup — a trivial hello-world
+arm1176` segfaults immediately at startup, a trivial hello-world
 built with the same flags segfaults identically under `-cpu
 arm1176` but runs fine under qemu's default CPU, so it is a
 **qemu 7.2 arm1176 CPU-model artifact, not a defect in this
@@ -1221,7 +1221,7 @@ Pi Zero W.
 | Stripped host binary | 2,785,656 B |
 | RSS idle, host binary (fresh start) | **4,912 kB (~4.9 MB)** |
 | RSS after login + 250 syncs, host | **24,400 kB (~24.4 MB)** |
-| RSS after 250 syncs, host | **24,400 kB (unchanged — no growth)** |
+| RSS after 250 syncs, host | **24,400 kB (unchanged, no growth)** |
 | RSS idle, QEMU process (incl. emulator) | **13,832 kB (~13.8 MB)** |
 | RSS after login + 50 syncs, QEMU process | **18,964 kB (~19.0 MB)** |
 | Threads (host binary) | **1** (single-threaded runtime confirmed) |
@@ -1231,10 +1231,10 @@ The jump from ~4.9 MB idle to ~24 MB happens on the first login
 and then stays flat: that is Argon2id's working memory (~19 MB)
 retained in the allocator arena, not a leak (M0 measured the same
 ~23.6 MB). Either way it leaves 400+ MB headroom on the 512 MB
-Pi once OS + Tailscale (~60–100 MB) are counted. The systemd unit
+Pi once OS + Tailscale (~60-100 MB) are counted. The systemd unit
 also caps the service at `MemoryMax=128M`.
 
-## 6. Web client — DONE (v26.12.0 browser build, verified in a real browser)
+## 6. Web client: DONE (v26.12.0 browser build, verified in a real browser)
 
 Pinned client: **v26.12.0**. Source tarball from codeload,
 76,802,427 bytes (re-downloaded once after a `/tmp` wipe; the
@@ -1259,7 +1259,7 @@ relay's own header middleware):
    succeeded 10/10 through the same proxy. Diagnosed with a
    logging CONNECT proxy: undici downloads the 7.2 MB react
    packument in full every time; yarn's tunnel is cut at random
-   points (187–705 KB). Baking proxy credentials into
+   points (187-705 KB). Baking proxy credentials into
    `.yarnrc.yml` does not work (they rotate); a keep-alive
    patch to the yarn bundle did not help. Fix: a local
    plain-HTTP registry shim (`../upstream-build/registry-shim.mjs`,
@@ -1304,7 +1304,7 @@ Playwright's CDN is blocked by the egress proxy
 Google Chrome 158 .deb downloaded with curl and extracted with
 `dpkg -x` (`../upstream-build/browsers/chrome-pkg/`).
 
-## 7. Backup — tested
+## 7. Backup: tested
 
 `backup.sh` run against a live E2E data dir (relay running):
 produced `actual-relay-20261208-115223.tar.gz` (4.0K) containing
@@ -1314,7 +1314,7 @@ produced `actual-relay-20261208-115223.tar.gz` (4.0K) containing
 tables (`auth`/`sessions`/`files`,
 `messages_binary`/`messages_merkles`). One bug found and fixed
 during the test: the script globbed `file-*.blob`, but this
-relay names blobs `<file-id>.blob` (see README) — the blob was
+relay names blobs `<file-id>.blob` (see README), the blob was
 missing from the first backup and is included after the fix.
 The timer/service files are installed by `install.sh` but have
 not run under systemd on a real Pi yet.
@@ -1323,21 +1323,21 @@ not run under systemd on a real Pi yet.
 
 - **Real Pi Zero W execution.** Cross-built, inspected
   (`readelf` ARMv6/VFPv2, glibc ≤ 2.31), and executed under
-  qemu-user — not on real ARMv6 hardware. First Pi smoke test is
+  qemu-user, not on real ARMv6 hardware. First Pi smoke test is
   still outstanding (run `install.sh`, `curl /health`, open the
   web client from a phone on the LAN).
-- **Real iPhone client** — the web client was tested in a desktop
+- **Real iPhone client**, the web client was tested in a desktop
   headless browser, not on the maintainer's iPhone app.
-- **Tailscale / HTTPS / systemd on the Pi** — `install.sh`,
+- **Tailscale / HTTPS / systemd on the Pi**, `install.sh`,
   `actual-relay.service`, backup timer are written but untested
   on a real Pi.
-- **Concurrent clients / long-run stability** — single-user,
+- **Concurrent clients / long-run stability**, single-user,
   short-lived tests only; no multi-client race testing beyond the
   two simulated clients in §1b.
-- **Real budget** — only random-bytes test blobs and a fresh
+- **Real budget**, only random-bytes test blobs and a fresh
   "My Finances" budget created in the browser test were used, as
   required. No real budget data touched, no home-server access.
-- **Restore from a backup on a fresh Pi** — the backup archive
+- **Restore from a backup on a fresh Pi**, the backup archive
   was verified to contain the right files and open cleanly, and a
   full restore-then-sync drill has now been run on the host
   (`e2e/restore-drill.py`, wired into `e2e/e2e.py` since v0.1.6),
@@ -1355,7 +1355,7 @@ deleted. M0 evidence at the time: 15/15 tests, ARM binary
 QEMU full flow with sync returning 501, RSS ~4.6 MB idle /
 ~23.6 MB after login, 1 thread.
 
-## Next step (M3 — needs the maintainer's explicit go-ahead)
+## Next step (M3: needs the maintainer's explicit go-ahead)
 
 M3 is the real-budget cutover and is **explicitly out of scope**
 until the maintainer says so. When he does: export the real budget from

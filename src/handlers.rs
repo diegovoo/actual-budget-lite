@@ -6,16 +6,16 @@
 //! `packages/sync-server/src/sync-simple.ts` and
 //! `packages/sync-server/src/app-sync/validation.ts` for M1/M2):
 //!
-//! * `POST /account/login` — body `{"password": "..."}` (an optional
+//! * `POST /account/login`, body `{"password": "..."}` (an optional
 //!   `loginMethod` other than `"password"` is rejected: this relay is
 //!   password-only, no OpenID). Success:
 //!   `{"status":"ok","data":{"token":"<uuid>"}}`. Failure: HTTP 400
 //!   `{"status":"error","reason":"invalid-password"}` (or
 //!   `"password-not-set"` before bootstrap, `"too-many-requests"`).
-//! * `GET /account/validate` — header `X-Actual-Token`. Success:
+//! * `GET /account/validate`, header `X-Actual-Token`. Success:
 //!   `{"status":"ok","data":{"validated":true,"userName":"","permission":"ADMIN","userId":"admin","displayName":null,"loginMethod":"password","passwordNeedsUpgrade":false,"prefs":{}}}`.
 //!   No/invalid token: HTTP 401 `{"status":"error","reason":"unauthorized"}`.
-//! * `GET /account/get-user` — M2.1: NOT an upstream sync-server route
+//! * `GET /account/get-user`, M2.1: NOT an upstream sync-server route
 //!   (upstream `app-account.js` has no `/get-user` route; the user
 //!   object comes from its internal `getUserInfo` used by `/validate`).
 //!   The iPhone app (Actual Native) calls it, and before M2.1 it fell
@@ -24,7 +24,7 @@
 //!   a login page instead of data". It returns exactly the same user
 //!   object as `/account/validate`, and requires a valid
 //!   `X-Actual-Token` (401 JSON without one).
-//! * `GET /account/login-methods` — upstream `app-account.js` L141-147,
+//! * `GET /account/login-methods`, upstream `app-account.js` L141-147,
 //!   unauthenticated:
 //!   `{"status":"ok","methods":[{"method":"password","displayName":"Password","active":1}]}`.
 //!   M2.2: `active` is the JSON integer 1, NOT a boolean. Actuali
@@ -33,47 +33,47 @@
 //!   it was false, so Actuali never attempted login. Upstream's
 //!   `listLoginMethods` returns DB rows where `active` is an integer,
 //!   and loot-core's password fallback is
-//!   `{method:'password', active:true, displayName:'Password'}` —
+//!   `{method:'password', active:true, displayName:'Password'}`,
 //!   the integer form is what Actuali's Swift decoder accepts.
-//! * `GET /info` — upstream `app.ts` L156-229 (verified 2026-12-09):
+//! * `GET /info`, upstream `app.ts` L156-229 (verified 2026-12-09):
 //!   `{"build":{"name":<pkg>,"description":<pkg>,"version":<pkg>}}`,
 //!   read from the sync-server's package.json. M2.4 (v0.1.4): the
 //!   relay reports the Actual version it speaks (`26.12.0`, the
 //!   pinned web client) as `build.version`, NOT its own relay
-//!   version — Actuali parses `build.version` with
+//!   version, Actuali parses `build.version` with
 //!   `ServerVersion.isAtLeast` and gates payee-location (≥26.4.0)
 //!   and account-group (≥26.9.0) writes on it, so reporting
 //!   `0.1.3` made it silently suppress those writes. The relay
 //!   version stays visible in `/health` (`CARGO_PKG_VERSION`).
 //!   Actuali's `fetchServerVersion` reads `build.version` and
 //!   treats failure as nil (non-blocking).
-//! * `GET /admin/owner-created/` — upstream `app-admin.js` L60-67
-//!   (verified 2026-12-09): `res.json(ownerCount > 0)` — a bare JSON
+//! * `GET /admin/owner-created/`, upstream `app-admin.js` L60-67
+//!   (verified 2026-12-09): `res.json(ownerCount > 0)`, a bare JSON
 //!   boolean, no `status`/`data` wrapper, no auth check. The relay
 //!   is single-user and its admin is the owner, so it returns bare
 //!   `true`. Actuali only calls it when OpenID is offered (which
 //!   this relay never does) and defaults to true on failure, so
 //!   this is a completeness/app-compat fix. Registered with and
 //!   without the trailing slash.
-//! * `GET /account/server-prefs` (M2.2, app-compat — upstream has
-//!   only POST) — authenticated: `{"status":"ok","data":{"prefs":{}}}`.
-//! * `GET /api-keys` (M2.8, v0.1.8) — stub, authenticated with
+//! * `GET /account/server-prefs` (M2.2, app-compat, upstream has
+//!   only POST), authenticated: `{"status":"ok","data":{"prefs":{}}}`.
+//! * `GET /api-keys` (M2.8, v0.1.8), stub, authenticated with
 //!   `X-Actual-Token` like upstream (`loot-core/src/server/auth/
 //!   api-keys.ts`, 26.12.0): the relay stores no API keys, so it
 //!   returns upstream's empty-list shape
 //!   `{"status":"ok","data":[]}` and the Settings → Security page
 //!   shows its own "No API keys found for this budget." empty state
 //!   instead of the red "Failed to load API keys" error. POST /
-//!   DELETE stay unimplemented (405 / 404 JSON) — never return a
+//!   DELETE stay unimplemented (405 / 404 JSON), never return a
 //!   fake key the relay would not honour.
-//! * `GET /relay` (M2.8, v0.1.8) — plain static HTML, no script,
+//! * `GET /relay` (M2.8, v0.1.8), plain static HTML, no script,
 //!   unauthenticated like `/info`: what this relay is and what it
 //!   does NOT do (no bank sync, no API keys, no OpenID, no
 //!   multi-user), so there is one honest place to point at. Nothing
-//!   in the React client links to it — it is reached by URL,
+//!   in the React client links to it, it is reached by URL,
 //!   README and install output.
 //! * `GET /relay-notice.js` (M2.9, v0.1.9; coverage extended
-//!   M2.10, v0.1.10) — small click-interception script the relay
+//!   M2.10, v0.1.10), small click-interception script the relay
 //!   injects into `index.html` at serve time (see `lib.rs`):
 //!   clicks on the dead bank-sync buttons ("Set up", "Edit setup",
 //!   "Link account", "Set up bank sync", "Link bank account",
@@ -83,37 +83,37 @@
 //!   client renames those labels, nothing matches and the buttons
 //!   behave exactly as before. The built client files on disk are
 //!   never modified.
-//! * `POST /account/server-prefs` — upstream `app-account.js` L355-396,
+//! * `POST /account/server-prefs`, upstream `app-account.js` L355-396,
 //!   authenticated + admin-only: body `{"prefs": {...}}` (missing or
 //!   non-object prefs → HTTP 400 `invalid-prefs`), success
 //!   `{"status":"ok","data":{}}`. The relay stores no server prefs,
 //!   so this is a no-op that accepts and discards them.
-//! * `POST /account/bootstrap` — body `{"password": "..."}`. Only
+//! * `POST /account/bootstrap`, body `{"password": "..."}`. Only
 //!   works before a password exists; afterwards HTTP 400
 //!   `{"status":"error","reason":"already-bootstrapped"}`.
-//! * `GET /account/needs-bootstrap` —
+//! * `GET /account/needs-bootstrap`,
 //!   `{"status":"ok","data":{"bootstrapped":bool,"loginMethod":"password","availableLoginMethods":[{"method":"password","displayName":"Password","active":1}],"multiuser":false}}`.
 //!   M2.2: the method object is the same full object as
-//!   `/account/login-methods` (see above) — Actuali reads it the
+//!   `/account/login-methods` (see above), Actuali reads it the
 //!   same way.
-//! * `POST /account/logout` — body `{"token": "..."}` → `{"status":"ok","data":{}}`.
-//! * `POST /account/change-password` — authenticated, body
+//! * `POST /account/logout`, body `{"token": "..."}` → `{"status":"ok","data":{}}`.
+//! * `POST /account/change-password`, authenticated, body
 //!   `{"password": "<new>", "currentPassword": "<current>"}`. The
 //!   current password is always required (this is the fix for the
 //!   CVE-2026-33318 pattern: never let a session alone overwrite the
 //!   password hash).
-//! * `GET /sync/list-user-files` —
+//! * `GET /sync/list-user-files`,
 //!   `{"status":"ok","data":[{"deleted":0,"fileId":"…","groupId":"…","name":"…","encryptKeyId":null,"owner":"admin","usersWithAccess":[{"userId":"admin","owner":true}]}]}`.
-//! * `GET /sync/download-user-file` — header `X-Actual-File-Id`,
+//! * `GET /sync/download-user-file`, header `X-Actual-File-Id`,
 //!   raw blob bytes, `Content-Disposition: attachment;filename=<id>`.
 //!   Missing/invalid id or unknown file: HTTP 400, matching upstream
 //!   (`'Single file ID is required'` / `'invalid fileId'` /
 //!   `'User or file not found'`).
-//! * `POST /sync/upload-user-file` — headers `X-Actual-Name`
+//! * `POST /sync/upload-user-file`, headers `X-Actual-Name`
 //!   (URL-encoded budget name, required), `X-Actual-File-Id`
 //!   (required, UUID), optional `X-Actual-Group-Id`,
 //!   `X-Actual-Encrypt-Meta` (JSON, `{"keyId": "…"}`),
-//!   `X-Actual-Format`. Body: raw blob bytes — 20 MB limit
+//!   `X-Actual-Format`. Body: raw blob bytes, 20 MB limit
 //!   generally, 50 MB for `application/encrypted-file` uploads
 //!   (upstream's `syncEncryptedFileSizeLimitMB`; the official
 //!   client sends every upload with that content type). Over the
@@ -129,7 +129,7 @@
 //!   still has a group (upstream compares `null` against the stored
 //!   group id); only after a reset, when the stored group is null,
 //!   is a header-less re-upload accepted and a fresh group minted.
-//! * `POST /sync/sync` — raw protobuf `SyncRequest` (Content-Type
+//! * `POST /sync/sync`, raw protobuf `SyncRequest` (Content-Type
 //!   `application/actual-sync`, 20 MB limit for that type, 50 MB
 //!   for encrypted payloads), raw protobuf `SyncResponse` back,
 //!   `Content-Type: application/actual-sync`,
@@ -141,24 +141,24 @@
 //!   plain upstream reason (`file-old-version`,
 //!   `file-needs-upload`, `file-key-mismatch`, `file-has-reset`,
 //!   `file-has-new-key`). See `sync_store.rs` for the storage.
-//! * `GET /sync/get-user-file-info` — header `X-Actual-File-Id` →
+//! * `GET /sync/get-user-file-info`, header `X-Actual-File-Id` →
 //!   `{"status":"ok","data":{"deleted":0,"fileId":"…","groupId":"…","name":"…","encryptMeta":null|{…},"usersWithAccess":[…]}}`.
-//! * `POST /sync/update-user-filename` — body
+//! * `POST /sync/update-user-filename`, body
 //!   `{"fileId": "…", "name": "…"}` → `{"status":"ok"}`.
-//! * `POST /sync/delete-user-file` — body `{"fileId": "…"}`;
+//! * `POST /sync/delete-user-file`, body `{"fileId": "…"}`;
 //!   missing fileId → HTTP 422 `fileId-required`; owner only;
 //!   marks the file deleted (upstream soft-deletes) → `{"status":"ok"}`.
 //!   M2.4: an unknown/invalid/already-deleted fileId returns HTTP
-//!   400 with the plain-text body `file-not-found` (not JSON) —
+//!   400 with the plain-text body `file-not-found` (not JSON),
 //!   Actuali maps to `fileNotFound` only on that exact plain-text
 //!   body (ActualServerClient.swift), upstream sends exactly that
 //!   (app-sync.ts via `verifyFileExists`).
-//! * `POST /sync/reset-user-file` — body `{"fileId": "…"}`;
+//! * `POST /sync/reset-user-file`, body `{"fileId": "…"}`;
 //!   owner only; clears the group id and deletes the group sync
 //!   DB → `{"status":"ok"}`.
-//! * `POST /sync/user-get-key` — body `{"fileId": "…"}` →
+//! * `POST /sync/user-get-key`, body `{"fileId": "…"}` →
 //!   `{"status":"ok","data":{"id":<keyId>,"salt":<salt>,"test":<test>}}`.
-//! * `POST /sync/user-create-key` — body
+//! * `POST /sync/user-create-key`, body
 //!   `{"fileId": "…", "keyId": "…", "keySalt": "…", "testContent": "…"}`;
 //!   owner only; stores key id + salt + test ciphertext (the
 //!   server never sees the key itself) → `{"status":"ok"}`.
@@ -186,7 +186,7 @@ use uuid::Uuid;
 
 const ADMIN_USER_ID: &str = "admin";
 
-/// The Actual web-client version pinned in `web/` — the version
+/// The Actual web-client version pinned in `web/`, the version
 /// the relay speaks. M2.4: reported by `GET /info` (see `info()`).
 /// Keep in sync with the pinned client in `web/` and README.
 const ACTUAL_CLIENT_VERSION: &str = "26.12.0";
@@ -275,7 +275,7 @@ fn require_session(state: &App, headers: &HeaderMap) -> Result<String, (StatusCo
 /// `X-Actual-Token` header. Upstream `packages/sync-server/src/util/
 /// validate-user.ts` (`validateSession`, 26.12.0) does exactly this:
 /// `let { token } = req.body || {}; if (!token) token =
-/// req.headers['x-actual-token']` — the body token is the primary
+/// req.headers['x-actual-token']`, the body token is the primary
 /// source for every `post()` call in loot-core (`post.ts` sets no
 /// `X-Actual-Token` header at all). The official client posts
 /// `{ token, ... }` to `/sync/user-get-key`, `/sync/reset-user-file`,
@@ -284,13 +284,13 @@ fn require_session(state: &App, headers: &HeaderMap) -> Result<String, (StatusCo
 /// `/account/change-password` + `/account/server-prefs` (auth/app.ts,
 /// preferences/app.ts), so a header-only check 401s them all with
 /// `{"status":"error","reason":"unauthorized"}`, which the client
-/// surfaces as "You are not logged in." — that is what broke E2EE
+/// surfaces as "You are not logged in.", that is what broke E2EE
 /// enable (key-make -> resetSync -> `resetSyncState`) and delete.
 ///
 /// This helper prefers a *valid* header token when one is present
 /// and falls back to the body token otherwise; both are validated
 /// against the sessions table either way, so authentication is not
-/// weakened — an invalid token in either place still 401s with the
+/// weakened, an invalid token in either place still 401s with the
 /// same JSON shape. Header-only callers (list/download/upload/sync)
 /// are unaffected.
 fn require_session_with_body_token(
@@ -352,7 +352,7 @@ pub async fn health() -> Json<serde_json::Value> {
 /// (≥26.4.0) and account-group (≥26.9.0) writes on
 /// `ServerVersion.isAtLeast(build.version)`; reporting the relay
 /// version (`0.1.x`) made it silently suppress those writes with
-/// no error. The relay version is still visible — in `/health`,
+/// no error. The relay version is still visible, in `/health`,
 /// and here as the extra top-level `relayVersion` field (the maintainer's
 /// preference, 2026-12-09: both versions visible, so it is clear
 /// this is a different server, not the full Actual thing; clients
@@ -376,7 +376,7 @@ pub async fn owner_created() -> Json<serde_json::Value> {
 
 // -- api-keys stub + relay info page (M2.8, v0.1.8) ------------------
 
-/// M2.8: `GET /api-keys` — stub. Upstream
+/// M2.8: `GET /api-keys`, stub. Upstream
 /// `packages/sync-server/src/app-api-keys.ts` (26.12.0) lists keys
 /// as `{"status":"ok","data": ApiKey[]}` and loot-core's
 /// `listApiKeys()` sends `X-ACTUAL-TOKEN` and reads `.data`. The
@@ -384,7 +384,7 @@ pub async fn owner_created() -> Json<serde_json::Value> {
 /// Settings → Security page then renders its own calm empty state
 /// ("No API keys found for this budget.") instead of the red
 /// "Failed to load API keys. Please try again." banner it showed
-/// when this route 404'd. Authenticated, like upstream — an
+/// when this route 404'd. Authenticated, like upstream, an
 /// unauthenticated call 401s with `token-not-found`, same as
 /// `/account/validate`. POST (create) and DELETE (revoke) are
 /// deliberately NOT stubbed: a fake key would be actively
@@ -402,15 +402,15 @@ pub async fn list_api_keys(
 
 /// M2.11 (v0.1.11): bank-sync provider status stubs.
 /// `POST /{gocardless,simplefin,pluggyai,akahu,enablebanking}/status`
-/// — the five calls the Settings → Bank Sync page makes on load
+///, the five calls the Settings → Bank Sync page makes on load
 /// (loot-core `accounts/app.ts` `goCardlessStatus` & friends, via
 /// the `use*Status` hooks). Upstream sync-server answers each with
 /// `{"status":"ok","data":{"configured":<bool>}}` (SimpleFIN and
 /// Pluggy.ai add `"source": "global" | "per-budget-file" | null`);
 /// loot-core's `post()` unwraps `.data` and the hooks read
 /// `.configured`. Four of the five hooks have NO try/catch
-/// (only Enable Banking's does), so when these routes 404'd —
-/// v0.1.10 behaviour — each rejection became an unhandled promise
+/// (only Enable Banking's does), so when these routes 404'd,
+/// v0.1.10 behaviour, each rejection became an unhandled promise
 /// rejection and the client stacked red "Something internally
 /// went wrong…" toasts on the Bank Sync page (the maintainer's screenshot,
 /// 2026-12-13), even though the cards themselves rendered
@@ -418,7 +418,7 @@ pub async fn list_api_keys(
 ///
 /// The relay has no bank sync and no provider credentials, so
 /// `configured: false` (and `source: null`) is simply the truth,
-/// in upstream's exact shape — same pattern as the M2.8
+/// in upstream's exact shape, same pattern as the M2.8
 /// `GET /api-keys` empty-list stub. This is a read/status stub
 /// only: setup/link/mutation endpoints (`POST /secret`,
 /// `/gocardless/create-web-token`, `/enablebanking/configure`, …)
@@ -517,7 +517,7 @@ pub async fn enablebanking_status(
     bank_sync_status(&state, &headers, &body, "enablebanking", false).await
 }
 
-/// M2.12 (v0.1.12): `GET /secret/:name` — secret existence
+/// M2.12 (v0.1.12): `GET /secret/:name`, secret existence
 /// check. Upstream sync-server (`app-secrets.js`) answers 204
 /// when the named secret is set and 404 plain-text
 /// `key not found` when it is not (authenticated via
@@ -526,7 +526,7 @@ pub async fn enablebanking_status(
 /// descriptive 404 in the fallback), so "not found" is simply
 /// the truth, in upstream's exact shape. loot-core's
 /// `checkSecret` catches the 404 and returns `{error:'failed'}`
-/// — no toast, no credential involved.
+///, no toast, no credential involved.
 pub async fn secret_check(
     State(state): State<App>,
     headers: HeaderMap,
@@ -543,14 +543,14 @@ pub async fn secret_check(
     ))
 }
 
-/// M2.8: `GET /relay` — a plain, script-free HTML page saying
+/// M2.8: `GET /relay`, a plain, script-free HTML page saying
 /// what this relay is and what it does not do. Unauthenticated,
 /// like `/health` and `/info`: it contains no secrets, only the
 /// relay + pinned-client versions and the unsupported-feature list.
 /// Since M2.9 the web client's dead Bank Sync / OpenID / Add-key
 /// buttons show a notice pointing here (see `relay_notice_js`);
 /// the client files on disk are still the untouched official
-/// build — the notice script is injected at serve time.
+/// build, the notice script is injected at serve time.
 pub async fn relay_info() -> Html<String> {
     Html(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -565,18 +565,18 @@ pub async fn relay_info() -> Html<String> {
          client and the iPhone app</li><li>End-to-end encryption \
          (keys are created and held by the clients, never by the \
          relay)</li><li>Daily backups on the Pi</li></ul>\
-         <h2>What it does NOT do</h2><ul><li>Bank sync — no \
+         <h2>What it does NOT do</h2><ul><li>Bank sync, no \
          GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
          The Bank Sync page in Settings still shows provider cards, \
          with a banner explaining bank sync is not part of this \
          relay and its buttons greyed out; clicking Set up, Link \
          account or Set up bank sync shows a notice instead of \
          opening the setup wizard. That is expected, not a bug in \
-         your credentials.</li><li>API keys — listing returns an \
+         your credentials.</li><li>API keys, listing returns an \
          empty list; creating a key is not supported. The Security \
          section in Settings shows a banner saying so, and its \
-         buttons are greyed out.</li><li>OpenID — password login \
-         only.</li><li>Multi-user — one user, one \
+         buttons are greyed out.</li><li>OpenID, password login \
+         only.</li><li>Multi-user, one user, one \
          password.</li></ul>\
          <p>Budget data lives in /data on the Pi. \
          <a href=\"/\">Open Actual Budget</a></p></body></html>",
@@ -593,12 +593,12 @@ pub async fn relay_info() -> Html<String> {
 /// untouched. Matching is by exact English button label (plus the
 /// OpenID button's stable `id="start-using"`): if a future client
 /// renames a label, nothing matches and the buttons behave exactly
-/// as they did before this script existed — fail-safe, no rebuild
+/// as they did before this script existed, fail-safe, no rebuild
 /// needed at upgrade time. It never mutates React-owned DOM; the
 /// toast is its own node appended to `<body>`, outside `#root`.
 ///
 /// M2.14 (v0.1.14): the script also shows banners on every
-/// unimplemented surface that renders a page/section — Settings
+/// unimplemented surface that renders a page/section, Settings
 /// -> Bank Sync, and the Security section (API keys / OpenID)
 /// on Settings -> General while it is in view (the maintainer: a calm
 /// page with silent "Not configured" cards looks set-up-able;
@@ -606,7 +606,7 @@ pub async fn relay_info() -> Html<String> {
 /// correctly hidden by the client and left hidden.
 /// Placement: a `position:fixed` strip appended to `<body>`,
 /// outside `#root`, with matching `padding-top` reserved on
-/// `<body>` while it is shown — so it covers no content, blocks
+/// `<body>` while it is shown, so it covers no content, blocks
 /// no clicks (`pointer-events:none`), and never fights React
 /// reconciliation (inserting a foreign node inside the settings
 /// content would risk React removing it or erroring on
@@ -617,12 +617,12 @@ pub async fn relay_info() -> Html<String> {
 ///
 /// M2.15 (v0.1.15): dead entry points are also greyed out
 /// (reduced opacity, desaturation, `not-allowed` cursor) so
-/// they look unavailable before being clicked — the maintainer's
+/// they look unavailable before being clicked, the maintainer's
 /// Option 2, on top of the M2.14 banners. They stay clickable
 /// (no `disabled`, no `pointer-events:none`) so the notice
 /// still explains why. Greying reuses the exact click matcher
 /// (`deadButtonMessage`), so a button is greyed iff its click
-/// is intercepted — the two can never drift apart, and working
+/// is intercepted, the two can never drift apart, and working
 /// controls (nav links, "Edit"/"Unlink account", "Add
 /// account") are never touched. It adds one CSS class +
 /// `aria-disabled` to matched buttons (the one deliberate,
@@ -632,7 +632,7 @@ pub async fn relay_info() -> Html<String> {
 const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
 // M2.10, v0.1.10; M2.11, v0.1.11 status stubs + SW activation;
 // M2.14, v0.1.14 banners; M2.15, v0.1.15 greyed dead buttons)
-// — served by the relay and injected into index.html at serve
+//, served by the relay and injected into index.html at serve
 // time. The official web client files on disk are never
 // modified.
 //
@@ -686,7 +686,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
           'border-radius:8px;background:#1f2430;color:#fff;' +
           'font:14px/1.45 -apple-system,BlinkMacSystemFont,' +
           '"Segoe UI",Roboto,sans-serif;' +
-          'box-shadow:0 4px 24px rgba(0,0,0,.35);' +
+          'box-shadow:0 4px 24px rgba(0,0,0.35);' +
           'text-align:center;';
         document.body.appendChild(toast);
         timer = setTimeout(function () {
@@ -733,7 +733,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
 
     // Security section (Authentication method / API keys) is
     // part-way down Settings -> General, a page that mostly
-    // works — so its banner shows only while that section is
+    // works, so its banner shows only while that section is
     // actually in view, not for the whole page. Anchors: the
     // OpenID button's stable id, else the "Add key" button.
     function securitySectionInView() {
@@ -759,7 +759,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       {
         id: 'actual-relay-bank-sync-banner',
         text:
-          "Bank sync isn't part of this relay — it's a small " +
+          "Bank sync isn't part of this relay, it's a small " +
           "sync-only server, so these providers can't be set " +
           'up here.',
         when: function () { return routeIs('/settings/bank-sync'); }
@@ -767,7 +767,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       {
         id: 'actual-relay-security-banner',
         text:
-          "API keys and OpenID aren't part of this relay — " +
+          "API keys and OpenID aren't part of this relay, " +
           "it's a small sync-only server with password login " +
           "only, so they can't be set up here.",
         when: securitySectionInView
@@ -882,7 +882,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       ) {
         return (
           "OpenID isn't part of this relay. Password login " +
-          'only — see /relay for what this server does.'
+          'only, see /relay for what this server does.'
         );
       }
       if (
@@ -891,7 +891,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       ) {
         return (
           "Bank sync isn't part of this relay. This server " +
-          "only syncs your budget — see /relay for what's " +
+          "only syncs your budget, see /relay for what's " +
           'included.'
         );
       }
@@ -899,7 +899,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
         // M2.10: every other entry point into bank sync.
         // In client 26.12.0 each of these labels exists
         // only on bank-sync controls: "Link account"
-        // (account menu, Bank Sync page rows, mobile list —
+        // (account menu, Bank Sync page rows, mobile list,
         // all open the provider chooser), "Set up bank
         // sync" (Add account modal), "Link bank account"
         // (provider cards; disabled until configured, which
@@ -915,7 +915,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       ) {
         return (
           "Bank sync isn't part of this relay. This server " +
-          "only syncs your budget — see /relay for what's " +
+          "only syncs your budget, see /relay for what's " +
           'included.'
         );
       }
@@ -931,7 +931,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
     // M2.15 (v0.1.15): grey out dead buttons so they look
     // unavailable before being clicked (the maintainer's Option 2, on
     // top of the M2.14 banners). Visual only: reduced opacity,
-    // slight desaturation, not-allowed cursor — but the button
+    // slight desaturation, not-allowed cursor, but the button
     // stays clickable (no disabled attribute, no
     // pointer-events:none) so the notice still explains why.
     // Opacity/filter are theme-agnostic, so light/dark/custom
@@ -1001,7 +1001,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
 })();
 "##;
 
-/// M2.9: `GET /relay-notice.js` — the notice script above,
+/// M2.9: `GET /relay-notice.js`, the notice script above,
 /// unauthenticated like `/relay` (it contains no secrets).
 /// `no-cache` so a stale copy can never pin an old script after
 /// a relay upgrade.
@@ -1023,7 +1023,7 @@ pub async fn relay_notice_js() -> Response {
 
 /// The password login method, shared by `/account/login-methods` and
 /// `/account/needs-bootstrap`. M2.2: `active` MUST be the JSON integer
-/// 1, not a boolean — Actuali decodes it as `Int?` and `isActive` is
+/// 1, not a boolean, Actuali decodes it as `Int?` and `isActive` is
 /// `(active ?? 0) != 0`; a missing/boolean `active` makes Actuali
 /// treat password login as inactive and never attempt login.
 fn password_login_method() -> serde_json::Value {
@@ -1158,7 +1158,7 @@ pub async fn login_methods() -> Json<serde_json::Value> {
     }))
 }
 
-/// M2.2: `GET /account/server-prefs` — app-compat only. Upstream
+/// M2.2: `GET /account/server-prefs`, app-compat only. Upstream
 /// `app-account.js` has ONLY `POST /server-prefs` (L355-396); there
 /// is no upstream GET. This GET exists so clients that probe for
 /// server prefs get JSON instead of the SPA fallback's `index.html`.
@@ -1263,7 +1263,7 @@ pub async fn change_password(
     // `accountDb.transaction()`). v0.1.6 did them as two separate
     // lock acquisitions, leaving a microsecond crash window
     // where the password had changed but old sessions stayed
-    // valid. The caller's own token dies too — the client must
+    // valid. The caller's own token dies too, the client must
     // log in again after a password change.
     state
         .db
@@ -1359,7 +1359,7 @@ pub async fn upload_user_file(
     // (`loot-core/.../cloud-storage.ts` `upload()`). The limit
     // is enforced while buffering the body, so an over-limit
     // upload returns the JSON `file-too-large` error instead of
-    // axum's plain-text 413 — the old `DefaultBodyLimit` layer
+    // axum's plain-text 413, the old `DefaultBodyLimit` layer
     // in `lib.rs` rejected before the handler could answer, and
     // its 20 MB cap made the handler's own (dead) length check
     // unreachable for encrypted uploads.
@@ -1425,7 +1425,7 @@ pub async fn upload_user_file(
         // different group, or encrypted with a different key, is
         // rejected. M2.4: a re-upload that sends *no* group id at
         // all is also rejected when the stored file still has a
-        // group — upstream compares `null` against the stored
+        // group, upstream compares `null` against the stored
         // group id, so a missing header is a mismatch, not a
         // keep-the-old-group. The only exception is after a
         // reset, when the stored group is null: then a
@@ -1520,10 +1520,10 @@ fn percent_decode(input: &str) -> Option<String> {
 
 // -- sync: M1 --------------------------------------------------------
 ///
-/// `POST /sync/sync` — ported from upstream `app-sync.ts` +
+/// `POST /sync/sync`, ported from upstream `app-sync.ts` +
 /// `sync-simple.ts`. The request body is a raw protobuf
 /// `SyncRequest`; the response is a raw protobuf `SyncResponse`.
-/// Envelopes are stored and returned verbatim — the relay never
+/// Envelopes are stored and returned verbatim, the relay never
 /// decodes `content`, so E2EE ciphertext passes through untouched.
 ///
 /// Upstream sync body limits: 20 MB for `application/actual-sync`,
@@ -1828,7 +1828,7 @@ pub async fn delete_user_file(
     }
     // M2.4: an unknown, invalid or already-deleted fileId returns
     // HTTP 400 with the plain-text body `file-not-found` (not
-    // JSON) — Actuali maps to `fileNotFound` only on that exact
+    // JSON), Actuali maps to `fileNotFound` only on that exact
     // plain-text body, and upstream sends exactly that
     // (app-sync.ts via `verifyFileExists`). A missing fileId
     // (above) keeps the 422 JSON. `file_from_body` cannot be used

@@ -2,8 +2,8 @@
 //!
 //! * Server password: Argon2id, stored as a PHC string in
 //!   `account.sqlite` (`auth` table). Never plaintext, never raw SHA.
-//!   The official web client never sees the hash — auth is server-side
-//!   only — so Argon2id is safe here even though upstream uses bcrypt.
+//!   The official web client never sees the hash, auth is server-side
+//!   only, so Argon2id is safe here even though upstream uses bcrypt.
 //! * Session token: a random UUID v4, stored in the `sessions` table,
 //!   sent by clients in the `X-Actual-Token` header.
 //! * Login rate limiting: 5 failed attempts per IP per 15 minutes,

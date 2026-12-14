@@ -7,7 +7,7 @@
 //! budget data, no home-server access. LWW conflict resolution is
 //! the *client's* job (upstream `loot-core`): the relay stores
 //! every envelope and returns them in timestamp order, and the
-//! test asserts that — it does not implement LWW server-side.
+//! test asserts that, it does not implement LWW server-side.
 
 use actual_relay::build_service;
 use actual_relay::config::Config;
@@ -271,7 +271,7 @@ fn b64_decode(s: &str) -> Vec<u8> {
 #[test]
 fn proto_round_trip_against_node_oracle() {
     // Fixtures encoded by the real @actual-app/crdt 3.1.4 (Node)
-    // — see /tmp/oracle/oracle.mjs and tests/fixtures/vectors.json.
+    //, see /tmp/oracle/oracle.mjs and tests/fixtures/vectors.json.
     // The Rust prost types must decode them and re-encode them
     // byte-for-byte: that is the field-number verification.
     let fixture = b64_decode(SYNC_REQUEST_B64);
@@ -618,7 +618,7 @@ async fn sync_reset_flow() {
     assert_eq!(String::from_utf8_lossy(&bytes), "file-needs-upload");
 
     // Re-upload the blob without a group header: a fresh group is
-    // minted, and sync works again under the new group — while the
+    // minted, and sync works again under the new group, while the
     // old group's messages are gone.
     let new_group = upload_file(&app, &token, FILE_ID, "Test%20Budget", "2", None, None).await;
     assert_ne!(new_group, group);
@@ -708,7 +708,7 @@ async fn m2_file_management_endpoints() {
 
     // Sync now requires the registered key id. First the client
     // must re-upload the file encrypted under the new key, exactly
-    // as upstream's client does after `user-create-key` — otherwise
+    // as upstream's client does after `user-create-key`, otherwise
     // the stored blob's key and the registered key disagree and
     // sync is rejected with `file-key-mismatch` (by design: the
     // blob on disk has to actually be encrypted under the new key).

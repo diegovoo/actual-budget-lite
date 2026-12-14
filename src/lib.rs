@@ -1,4 +1,4 @@
-//! Actual Budget Rust sync relay — M1+M2.
+//! Actual Budget Rust sync relay, M1+M2.
 //!
 //! Endpoints (see `handlers.rs` for the verified wire shapes):
 //! * `GET /health`
@@ -6,7 +6,7 @@
 //!   `POST /account/login`, `GET /account/validate`,
 //!   `POST /account/logout`, `POST /account/change-password`
 //! * M2.1: `GET /account/get-user` (same user object as
-//!   `/account/validate`; the iPhone app calls it — before M2.1 it
+//!   `/account/validate`; the iPhone app calls it, before M2.1 it
 //!   fell through to the SPA fallback and returned `index.html`),
 //!   `GET /account/login-methods`, `POST /account/server-prefs`
 //! * M2.2: `GET /info` (upstream `app.ts` shape
@@ -14,28 +14,28 @@
 //!   `GET /admin/owner-created/` (bare JSON `true`, upstream
 //!   `app-admin.js`); login-methods / needs-bootstrap now return
 //!   the full password method object with integer `active: 1`
-//!   (Actuali requires it — see `handlers.rs`); trailing-slash
+//!   (Actuali requires it, see `handlers.rs`); trailing-slash
 //!   normalisation for API routes (see `build_service`); API
 //!   requests that match no route return 404 JSON, never
-//!   `index.html` — for every first segment upstream mounts in
+//!   `index.html`, for every first segment upstream mounts in
 //!   `app.ts` (26.12.0), not just the ones the relay implements
 //!   (see `fallback_handler`); `GET /account/server-prefs`
 //!   (app-compat, upstream has only POST) returns
 //!   `{"status":"ok","data":{"prefs":{}}}`.
 //! * `GET /api-keys` (stub: `{"status":"ok","data":[]}`, authenticated)
-//!   and `GET /relay` (plain HTML info page) — M2.8, v0.1.8.
+//!   and `GET /relay` (plain HTML info page), M2.8, v0.1.8.
 //! * M2.9, v0.1.9: fail-safe notice for the client's dead Bank
 //!   Sync / OpenID / Add-key buttons. `/openid/*` 404s carry the
 //!   descriptive reason `openid-not-built-into-this-relay` (the
 //!   client interpolates it into its error message), and
 //!   `index.html` is served with `<script src="/relay-notice.js">`
-//!   injected at serve time — the script intercepts clicks on
+//!   injected at serve time, the script intercepts clicks on
 //!   those buttons and shows a short notice instead of opening a
 //!   dead setup wizard. Built client files on disk are never
 //!   modified; `sw.js` is served with its `index.html` precache
 //!   revision rewritten so existing installs pick the injection
 //!   up. If a future client renames the button labels, nothing
-//!   matches and behaviour reverts to the plain honest errors —
+//!   matches and behaviour reverts to the plain honest errors,
 //!   no rebuild needed at upgrade time. M2.10, v0.1.10 extends
 //!   coverage to every other bank-sync entry point ("Link
 //!   account", "Set up bank sync", "Link bank account", "Edit
@@ -44,9 +44,9 @@
 //!   "not-built-into-this-relay" 404 reason. M2.11, v0.1.11:
 //!   the five bank-sync provider status calls the Bank Sync
 //!   settings page makes on load are stubbed truthfully
-//!   (`configured: false`, authenticated) — four of the client's
+//!   (`configured: false`, authenticated), four of the client's
 //!   status hooks have no error handling, so the v0.1.10 404s
-//!   stacked red internal-error toasts on that page — and the
+//!   stacked red internal-error toasts on that page, and the
 //!   served `sw.js` now also activates immediately
 //!   (skipWaiting + clients.claim, revision suffix `-relay2`),
 //!   because the client's prompt-gated service-worker update
@@ -54,18 +54,18 @@
 //!   precached index.html and never saw the notice.
 //! * `GET /sync/list-user-files`, `GET /sync/download-user-file`,
 //!   `POST /sync/upload-user-file` (20 MB limit generally, 50 MB
-//!   for `application/encrypted-file` uploads — upstream's
+//!   for `application/encrypted-file` uploads, upstream's
 //!   `syncEncryptedFileSizeLimitMB`; over the limit → HTTP 413
 //!   JSON `file-too-large`),
 //!   `GET /sync/get-user-file-info`,
 //!   `POST /sync/update-user-filename`,
 //!   `POST /sync/delete-user-file`, `POST /sync/reset-user-file`,
 //!   `POST /sync/user-get-key`, `POST /sync/user-create-key`
-//! * `POST /sync/sync` — protobuf sync round-trip (M1): decodes a
+//! * `POST /sync/sync`, protobuf sync round-trip (M1): decodes a
 //!   `SyncRequest`, stores envelopes, returns a `SyncResponse`
 //!   with the messages the client is missing + the Merkle trie.
-//! * `/` — static files from the web directory (real pinned web
-//!   client, v26.12.0 — see README), with the upstream SPA fallback:
+//! * `/`, static files from the web directory (real pinned web
+//!   client, v26.12.0, see README), with the upstream SPA fallback:
 //!   any other GET path serves `index.html` so the React router can
 //!   handle deep links (`/login`, `/budget/<id>`).
 //!
@@ -74,10 +74,10 @@
 //! cross-origin isolation the web client needs (it uses
 //! `SharedArrayBuffer` for its SQLite worker) plus the production
 //! Content-Security-Policy. Without COOP/COEP the client cannot
-//! start — this was verified against upstream's `app.ts` and the
+//! start, this was verified against upstream's `app.ts` and the
 //! built client's `_headers` file, not assumed.
 //!
-//! There is NO bank-sync code anywhere in this program — no
+//! There is NO bank-sync code anywhere in this program, no
 //! GoCardless, SimpleFIN, or Enable Banking routes, tokens, or
 //! credentials. The relay is single-user, LAN/Tailscale only: never
 //! port-forward port 5006 to the internet.
@@ -179,7 +179,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // No DefaultBodyLimit layer here: the upload handler
         // enforces its own content-type-aware limit while
         // buffering (20 MB general, 50 MB for
-        // application/encrypted-file — M2.7, round-4 audit R4-M2),
+        // application/encrypted-file, M2.7, round-4 audit R4-M2),
         // so an over-limit upload gets the JSON `file-too-large`
         // error instead of axum's plain-text 413.
         .route("/sync/upload-user-file", post(handlers::upload_user_file))
@@ -268,24 +268,24 @@ async fn method_not_allowed_handler() -> (StatusCode, Json<serde_json::Value>) {
 ///   200 `text/html`, which clients (correctly) read as "the server
 ///   responded with a login page instead of data". M2.7 (round-4
 ///   audit R4-M9): the allowlist covers every first segment
-///   upstream mounts in `app.ts` (26.12.0) — `/sync`, `/account`,
+///   upstream mounts in `app.ts` (26.12.0), `/sync`, `/account`,
 ///   `/api-keys`, `/gocardless`, `/simplefin`, `/pluggyai`,
 ///   `/akahu`, `/enablebanking`, `/secret`, `/cors-proxy`,
 ///   `/admin`, `/openid`, plus `GET /mode`, `/info`, `/health`,
-///   `/metrics` — not just the routes the relay implements. The
+///   `/metrics`, not just the routes the relay implements. The
 ///   relay deliberately has no bank-sync, OpenID or metrics code,
 ///   but a client calling one of those segments (e.g. the web
 ///   client's bank-sync status calls, which do `response.json()`
 ///   on the reply) must get JSON, not HTML. (`GET /api-keys`
-///   itself is a real route since M2.8 — the stub — so only its
+///   itself is a real route since M2.8, the stub, so only its
 ///   sub-paths and other methods fall through here.)
 /// * Everything else (GET/HEAD only) is served from `web/` with
 ///   the upstream SPA fallback: static files, and any other path
 ///   returns `index.html` so the React router can handle deep
 ///   links (`/login`, `/budget/<id>`).
 /// * M2.9: two responses are transformed at serve time (the files
-///   on disk are never modified). `index.html` — for `/`,
-///   `/index.html` and SPA deep links — gets
+///   on disk are never modified). `index.html`, for `/`,
+///   `/index.html` and SPA deep links, gets
 ///   `<script src="/relay-notice.js" defer></script>` inserted
 ///   before `</head>` (external same-origin file: the relay CSP
 ///   allows `script-src 'self'`, blocks inline), and `sw.js` gets
@@ -295,7 +295,7 @@ async fn method_not_allowed_handler() -> (StatusCode, Json<serde_json::Value>) {
 ///   served `no-cache`. Both transforms are deterministic and
 ///   no-op when their pattern is absent (a future client with a
 ///   different `index.html`/`sw.js` shape simply gets served
-///   as-is — fail-safe, no per-upgrade rework).
+///   as-is, fail-safe, no per-upgrade rework).
 async fn fallback_handler(
     State(state): State<Arc<AppState>>,
     req: Request<Body>,
@@ -326,7 +326,7 @@ async fn fallback_handler(
         // `post()` propagates the JSON `reason` verbatim and the
         // OpenID error mapper interpolates it, so the UI shows
         // "(ref: openid-not-built-into-this-relay)" instead of
-        // "(ref: not-found)". Never HTTP 500 here — the client
+        // "(ref: not-found)". Never HTTP 500 here, the client
         // forces that reason to "internal".
         // M2.10: every deliberately-unimplemented segment gets
         // the same treatment. The web client's bank-sync and
@@ -334,7 +334,7 @@ async fn fallback_handler(
         // the notice script instead), but other clients and
         // devtools show it, and "not built on purpose" must be
         // distinguishable from "broken" everywhere. Still an
-        // honest 404 either way — only the reason string is
+        // honest 404 either way, only the reason string is
         // more specific. Unknown routes under implemented
         // segments (account/sync/info/health) and mode/metrics
         // keep plain `not-found`.
@@ -436,7 +436,7 @@ fn inject_notice_script(index_html: &str) -> String {
 /// revision inside Workbox's `sw.js`
 /// (`{url:"index.html",revision:"4f4d…"}` →
 /// `revision:"4f4d…-relay2"`), so existing installs treat the
-/// precached index as changed and refetch it — through the relay,
+/// precached index as changed and refetch it, through the relay,
 /// so injected. Deterministic; no-op if the pattern is absent
 /// (e.g. `revision:null`, a different precache format). In the
 /// no-op case existing installs simply pick the injection up at
@@ -452,13 +452,13 @@ fn inject_notice_script(index_html: &str) -> String {
 /// update prompt (Workbox's generated worker calls
 /// `skipWaiting()` only on a `SKIP_WAITING` message). Until then
 /// the old worker keeps serving the original, uninjected
-/// precached `index.html` — exactly what the maintainer saw on v0.1.10
+/// precached `index.html`, exactly what the maintainer saw on v0.1.10
 /// (Bank Sync page, no notice). The appended listeners make the
 /// new worker activate and claim clients immediately on install;
 /// the next navigation/reload then serves the injected index
 /// from the refreshed precache. This is safe here because the
 /// only precache entry whose content differs from upstream is
-/// `index.html` (the script tag) — every hashed bundle is
+/// `index.html` (the script tag), every hashed bundle is
 /// byte-identical, so no mixed-version asset set can result.
 /// The snippet is appended only when the precache pattern was
 /// recognised (same condition as the revision rewrite), so an

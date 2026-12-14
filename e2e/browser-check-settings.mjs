@@ -1,4 +1,4 @@
-// browser-check-settings.mjs — v0.1.15 (M2.15) full verification sweep.
+// browser-check-settings.mjs, v0.1.15 (M2.15) full verification sweep.
 //
 // the maintainer's bar: 100% fixed or don't ship. This check asserts, in
 // BOTH a fresh profile and the pre-v0.1.9-SW upgrade scenario:
@@ -326,7 +326,7 @@ async function deadButtons(page, label, sink) {
   for (let i = 0; i < (await linkBank.count()); i++) {
     const disabled = await linkBank.nth(i).evaluate((el) => el.disabled).catch(() => false);
     await checkGreyed(page, label, linkBank.nth(i), `Link bank account #${i}`, { expectDisabled: disabled });
-    if (disabled) { console.log(`${label}: Link bank account #${i} disabled (not configured) — cannot click, by design`); continue; }
+    if (disabled) { console.log(`${label}: Link bank account #${i} disabled (not configured), cannot click, by design`); continue; }
     await clickAndAssertNotice(page, label, linkBank.nth(i), `Link bank account #${i}`, sink, /Bank sync isn't part of this relay/);
   }
   const editSetup = page.locator('button:text-is("Edit setup")');

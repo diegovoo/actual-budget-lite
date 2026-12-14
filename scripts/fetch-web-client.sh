@@ -4,7 +4,7 @@
 #   ./scripts/fetch-web-client.sh [version]   # default 26.12.0
 #
 # Needs git, Node (current LTS) and Yarn 4 (via corepack) on the
-# BUILD machine — not on the machine that runs the relay. The
+# BUILD machine: not on the machine that runs the relay. The
 # client is MIT-licensed by the Actual Budget contributors and is
 # not part of this repository; this script just automates the
 # upstream build so you don't have to piece it together by hand.

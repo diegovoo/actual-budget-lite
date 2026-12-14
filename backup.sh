@@ -1,14 +1,14 @@
 #!/bin/sh
-# backup.sh — back up the relay's data on the Pi.
+# backup.sh: back up the relay's data on the Pi.
 #
 # What it backs up (all under /data):
-#   * server-files/account.sqlite  — password hash, sessions, file registry
-#   * user-files/<file-id>.blob   — the budget files themselves
-#   * user-files/group-*.sqlite    — per-group sync message logs + Merkle tries
+#   * server-files/account.sqlite : password hash, sessions, file registry
+#   * user-files/<file-id>.blob  : the budget files themselves
+#   * user-files/group-*.sqlite   : per-group sync message logs + Merkle tries
 #
 # How: SQLite databases are copied with the online backup API
 # (python3's sqlite3 module), which is safe while the relay is
-# running — a plain `cp` of a live WAL database can produce a torn
+# running: a plain `cp` of a live WAL database can produce a torn
 # copy. Budget blobs are then copied as-is. Everything is packed
 # into one timestamped tar.gz in /data/backups, and only the newest
 # 7 backups are kept (about one week of daily backups).
@@ -29,14 +29,14 @@
 # catches a silently bit-rotted archive BEFORE you extract it.
 # A truncated archive fails loudly at extract time (gzip CRC), but
 # a bit-rotted one passes `tar -tzf` and is only discovered
-# mid-restore — exactly when the good backups may already have
+# mid-restore: exactly when the good backups may already have
 # aged out. If `sha256sum -c` reports a mismatch, DO NOT restore
 # from that archive; use the next-newest backup instead. (Each
 # backup is independent, so one bad archive does not poison the
 # others.) Every archive has a matching .sha256 file, written by
 # this script right after the tarball (v0.1.6, round-3 audit §2).
 # The WAL deletion is ESSENTIAL, not optional: if the relay was not
-# shut down cleanly (crash, power cut — exactly when you most need a
+# shut down cleanly (crash, power cut: exactly when you most need a
 # restore), a stale account.sqlite-wal survives and SQLite replays it
 # over the restored database, resurrecting budgets created after the
 # backup. Deleting the sidecars makes the restore a true rollback to
@@ -44,17 +44,17 @@
 # e2e/restore-drill.py, which covers exactly this case: backup, add a
 # budget, SIGKILL leaving a WAL, restore, verify the second budget
 # is gone). Files created after the backup (blobs, group DBs) stay on
-# disk — harmless, the restored registry does not list them. If you
+# disk: harmless, the restored registry does not list them. If you
 # want a guaranteed-clean restore instead, move /data aside first
 # (sudo mv /data /data.old) and extract into a fresh empty /data.
 # (The archive is created with `tar -czf ... -C "$WORK" .`, so its
-# entries are relative `server-files/...` and `user-files/...` —
+# entries are relative `server-files/...` and `user-files/...`,
 # extract with `-C /data`, NOT `-C /`, which would wrongly create
 # `/server-files/...` and `/user-files/...` at the filesystem root.
 # Verify the archive with `sha256sum -c
-# /data/backups/actual-relay-<stamp>.tar.gz.sha256` — see above.)
+# /data/backups/actual-relay-<stamp>.tar.gz.sha256`: see above.)
 # Backups live on the same SD card, so they protect against
-# accidental deletion/corruption — not against the card itself
+# accidental deletion/corruption: not against the card itself
 # dying. Copy /data/backups off the Pi (laptop, NAS) for real safety.
 set -eu
 
@@ -107,7 +107,7 @@ tar -czf "$ARCHIVE" -C "$WORK" .
 chmod 0600 "$ARCHIVE"
 # Integrity: one checksum file per archive (v0.1.6, round-3 audit
 # §2). Written in the same directory so the restore procedure can
-# verify the archive before extracting it — a bit-rotted archive
+# verify the archive before extracting it: a bit-rotted archive
 # passes `tar -tzf` and is otherwise only found mid-restore.
 # sha256sum is coreutils, present on Raspberry Pi OS.
 (cd "$BACKUP_DIR" && sha256sum "$(basename "$ARCHIVE")" > "$ARCHIVE.sha256")
@@ -115,7 +115,7 @@ chmod 0600 "$ARCHIVE.sha256"
 echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
 echo "checksum written: $ARCHIVE.sha256"
 
-# Keep only the newest 7 backups — each archive together with its
+# Keep only the newest 7 backups: each archive together with its
 # .sha256 file, so a pruned archive never leaves a stray checksum
 # (or vice versa).
 for old in $(ls -t "$BACKUP_DIR"/actual-relay-*.tar.gz | tail -n +8); do

@@ -11,8 +11,8 @@
 
 This started as a practical problem. Actual Budget was running on
 a home server that isn't on 24/7, so sync was simply unavailable
-whenever that machine was off. The obvious fix — move it to a
-Raspberry Pi Zero W that just stays on all the time — doesn't work
+whenever that machine was off. The obvious fix, move it to a
+Raspberry Pi Zero W that just stays on all the time, doesn't work
 with the full server: the Pi Zero W is ARMv6 with 512 MB of RAM,
 modern Node has no ARMv6 build, and Docker isn't an option on it
 either.
@@ -20,7 +20,7 @@ either.
 It also turned out most of the full server wasn't needed: no bank
 sync, and none of the other extra functions the full build has.
 So just the sync server was rewritten in Rust, stripped down to
-what actually gets used — light enough to run on the Pi Zero W
+what actually gets used, light enough to run on the Pi Zero W
 and never lag. This is the thing that now runs daily for a real
 budget.
 
@@ -34,9 +34,9 @@ Actual's Node sync server: the official web client and mobile apps
 and all budgeting logic stays in the clients. The relay is just
 the postbox they sync through.
 
-It was built to run 24/7 on very small hardware — it is developed
+It was built to run 24/7 on very small hardware, it is developed
 and tested on a Raspberry Pi Zero W (ARMv6, 512 MB RAM), where it
-uses roughly **24 MB of RAM** and a single thread — but it is plain
+uses roughly **24 MB of RAM** and a single thread, but it is plain
 portable Rust and builds for any target Cargo supports.
 
 > **Not affiliated with the Actual Budget project.** This is an
@@ -49,7 +49,7 @@ portable Rust and builds for any target Cargo supports.
 ## What it does
 
 - **Sync**: the full Actual sync protocol (protobuf message
-  envelopes, CRDT/Merkle reconciliation) — multiple devices edit
+  envelopes, CRDT/Merkle reconciliation), multiple devices edit
   and converge, exactly as with the official server.
 - **End-to-end encryption**: encrypted budgets work; envelopes are
   stored and forwarded verbatim, the relay never sees plaintext.
@@ -68,7 +68,7 @@ portable Rust and builds for any target Cargo supports.
 ## What it deliberately does not do
 
 - **No bank sync** (GoCardless, SimpleFIN, Pluggy.ai, Akahu,
-  Enable Banking) — no credentials are ever accepted.
+  Enable Banking), no credentials are ever accepted.
 - **No API keys, no OpenID, no multi-user accounts.** One password,
   one user.
 - No budgeting logic, no reports, no server-side anything else.
@@ -78,7 +78,7 @@ portable Rust and builds for any target Cargo supports.
 ## Security model
 
 The relay binds to **localhost only** and expects to sit behind an
-HTTPS reverse proxy you control — [Tailscale
+HTTPS reverse proxy you control, [Tailscale
 Serve](https://tailscale.com/kb/1312/serve) is the tested setup
 (tailnet-only HTTPS, no port forwarding). **Never port-forward it
 to the internet.** The web client requires a secure context
@@ -114,6 +114,6 @@ upstream Actual source and client behaviour, not guessed.
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE). The Actual Budget web client served
+MIT, see [LICENSE](LICENSE). The Actual Budget web client served
 by the relay is © the Actual Budget contributors, also MIT; it is
 not part of this repository.
