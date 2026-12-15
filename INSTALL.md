@@ -41,7 +41,7 @@ Requirements: Rust (stable, recent) and `protoc`
 ```sh
 git clone https://github.com/diegovoo/actual-budget-lite
 cd actual-budget-lite
-./build.sh            # native build + package in dist/
+sh ./build.sh            # native build + package in dist/
 ```
 
 Cross-compiling from a bigger machine (e.g. for a Pi Zero W)
@@ -51,7 +51,7 @@ with a glibc 2.31 pin so binaries run on older distros:
 ```sh
 rustup target add arm-unknown-linux-gnueabihf
 cargo install cargo-zigbuild   # plus zig on PATH
-TARGET=arm-unknown-linux-gnueabihf ./build.sh
+TARGET=arm-unknown-linux-gnueabihf sh ./build.sh
 # TARGET=aarch64-unknown-linux-gnu / x86_64-unknown-linux-gnu likewise
 ```
 
@@ -64,8 +64,8 @@ packages. One command builds it from upstream source (needs
 git, Node and Yarn 4 on the build machine):
 
 ```sh
-./scripts/fetch-web-client.sh          # pinned 26.12.0 -> ./web
-./build.sh                             # repackage including web/
+sh ./scripts/fetch-web-client.sh          # pinned 26.12.0 -> ./web
+sh ./build.sh                             # repackage including web/
 ```
 
 The client is MIT-licensed by the Actual Budget contributors.
