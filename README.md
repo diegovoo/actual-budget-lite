@@ -101,8 +101,7 @@ cargo clippy          # expected: no warnings
 ```
 
 End-to-end checks live in [`e2e/`](e2e/). The release history is in
-[CHANGELOG.md](CHANGELOG.md); detailed verification notes are in
-[TEST_REPORT.md](TEST_REPORT.md).
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Provenance
 
