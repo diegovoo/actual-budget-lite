@@ -1,0 +1,65 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            label: linux-x86_64
+          - target: aarch64-unknown-linux-gnu
+            label: linux-aarch64
+          - target: arm-unknown-linux-gnueabihf
+            label: linux-armv6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build package
+        run: TARGET=${{ matrix.target }} ./build.sh
+      - name: Archive package
+        run: |
+          VERSION=$(cat dist/VERSION)
+          mv dist "actual-budget-lite-$VERSION-${{ matrix.label }}"
+          tar -czf "actual-budget-lite-$VERSION-${{ matrix.label }}.tar.gz" \
+            "actual-budget-lite-$VERSION-${{ matrix.label }}"
+          sha256sum "actual-budget-lite-$VERSION-${{ matrix.label }}.tar.gz" \
+            > "actual-budget-lite-$VERSION-${{ matrix.label }}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: |
+            actual-budget-lite-*.tar.gz
+            actual-budget-lite-*.tar.gz.sha256
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            actual-budget-lite-*.tar.gz
+            actual-budget-lite-*.tar.gz.sha256
+          generate_release_notes: true
