@@ -34,7 +34,7 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Build package
-        run: TARGET=${{ matrix.target }} ./build.sh
+        run: TARGET=${{ matrix.target }} sh ./build.sh
       - name: Archive package
         run: |
           VERSION=$(cat dist/VERSION)
