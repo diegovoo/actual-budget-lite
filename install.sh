@@ -143,28 +143,24 @@ rollback() {
     }
   fi
   # v0.1.7 (round-4 audit R4-M5): restore the previous service
-  # file, backup service + timer and backup.sh too. A bad new
-  # .service file persists after a failed install otherwise, and
-  # rollback's `systemctl start` would then use the bad file and
-  # fail: exactly the scenario rollback exists for.
-  if [ -f "$SYSTEMD_DIR/actual-relay.service.prev" ]; then
-    cp "$SYSTEMD_DIR/actual-relay.service.prev" "$SYSTEMD_DIR/actual-relay.service" || {
-      echo "ROLLBACK FAILED: could not restore actual-relay.service.prev" >&2
-      return 1
-    }
-  fi
-  if [ -f "$SYSTEMD_DIR/actual-relay-backup.service.prev" ]; then
-    cp "$SYSTEMD_DIR/actual-relay-backup.service.prev" "$SYSTEMD_DIR/actual-relay-backup.service" || {
-      echo "ROLLBACK FAILED: could not restore actual-relay-backup.service.prev" >&2
-      return 1
-    }
-  fi
-  if [ -f "$SYSTEMD_DIR/actual-relay-backup.timer.prev" ]; then
-    cp "$SYSTEMD_DIR/actual-relay-backup.timer.prev" "$SYSTEMD_DIR/actual-relay-backup.timer" || {
-      echo "ROLLBACK FAILED: could not restore actual-relay-backup.timer.prev" >&2
-      return 1
-    }
-  fi
+  # file, backup service + timer and backup.sh too. Stored under
+  # $INSTALL_DIR/*.prev (falling back to $SYSTEMD_DIR/*.prev for
+  # upgrades from older installs) so /etc/systemd/system stays clean.
+  for unit in actual-relay.service actual-relay-backup.service actual-relay-backup.timer; do
+    prev=""
+    if [ -f "$INSTALL_DIR/$unit.prev" ]; then
+      prev="$INSTALL_DIR/$unit.prev"
+    elif [ -f "$SYSTEMD_DIR/$unit.prev" ]; then
+      prev="$SYSTEMD_DIR/$unit.prev"
+    fi
+    if [ -n "$prev" ]; then
+      cp "$prev" "$SYSTEMD_DIR/$unit" || {
+        echo "ROLLBACK FAILED: could not restore $unit.prev" >&2
+        return 1
+      }
+      chmod 0644 "$SYSTEMD_DIR/$unit" || true
+    fi
+  done
   if [ -f "$INSTALL_DIR/backup.sh.prev" ]; then
     cp "$INSTALL_DIR/backup.sh.prev" "$INSTALL_DIR/backup.sh" || {
       echo "ROLLBACK FAILED: could not restore backup.sh.prev" >&2
@@ -264,20 +260,15 @@ if [ -d "$INSTALL_DIR/web" ]; then
   echo "Previous web client kept as $INSTALL_DIR/web.prev"
 fi
 # v0.1.7 (round-4 audit R4-M5): also keep the previous service
-# file, backup service + timer and backup.sh: rollback restores
-# them too, so a bad new unit file cannot strand the relay.
-if [ -f "$SYSTEMD_DIR/actual-relay.service" ]; then
-  cp "$SYSTEMD_DIR/actual-relay.service" "$SYSTEMD_DIR/actual-relay.service.prev" \
-    || fail_with_rollback "failed to save the previous service file"
-fi
-if [ -f "$SYSTEMD_DIR/actual-relay-backup.service" ]; then
-  cp "$SYSTEMD_DIR/actual-relay-backup.service" "$SYSTEMD_DIR/actual-relay-backup.service.prev" \
-    || fail_with_rollback "failed to save the previous backup service file"
-fi
-if [ -f "$SYSTEMD_DIR/actual-relay-backup.timer" ]; then
-  cp "$SYSTEMD_DIR/actual-relay-backup.timer" "$SYSTEMD_DIR/actual-relay-backup.timer.prev" \
-    || fail_with_rollback "failed to save the previous backup timer file"
-fi
+# file, backup service + timer and backup.sh in $INSTALL_DIR so
+# rollback restores them too without leaving .prev files in
+# /etc/systemd/system.
+for unit in actual-relay.service actual-relay-backup.service actual-relay-backup.timer; do
+  if [ -f "$SYSTEMD_DIR/$unit" ]; then
+    cp "$SYSTEMD_DIR/$unit" "$INSTALL_DIR/$unit.prev" \
+      || fail_with_rollback "failed to save the previous $unit"
+  fi
+done
 if [ -f "$INSTALL_DIR/backup.sh" ]; then
   cp "$INSTALL_DIR/backup.sh" "$INSTALL_DIR/backup.sh.prev" \
     || fail_with_rollback "failed to save the previous backup.sh"
@@ -319,6 +310,8 @@ for unit in actual-relay.service actual-relay-backup.service actual-relay-backup
       -e "s|^Group=actual|Group=$SERVICE_USER|" \
       "$unit" > "$SYSTEMD_DIR/$unit" \
     || fail_with_rollback "failed to install $unit"
+  chmod 0644 "$SYSTEMD_DIR/$unit" \
+    || fail_with_rollback "failed to chmod $unit"
 done
 
 # v0.1.7 (round-4 audit R4-M1): the Pi has no RTC, and

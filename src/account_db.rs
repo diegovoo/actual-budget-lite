@@ -55,6 +55,7 @@ impl AccountDb {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
+             PRAGMA busy_timeout=5000;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS auth (
                id INTEGER PRIMARY KEY CHECK (id = 1),

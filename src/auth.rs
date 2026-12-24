@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 pub const MIN_PASSWORD_LEN: usize = 8;
 const MAX_FAILED_ATTEMPTS: u32 = 5;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Cap tracked keys so spoofed or changing client IPs cannot grow the
+/// map unboundedly in memory.
+const MAX_TRACKED_KEYS: usize = 1024;
 
 pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -73,6 +76,19 @@ impl RateLimiter {
 
     pub fn record_failure(&self, key: &str) {
         let mut map = self.inner.lock().unwrap();
+        if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(key) {
+            map.retain(|_, (_, started)| started.elapsed() < RATE_LIMIT_WINDOW);
+            if map.len() >= MAX_TRACKED_KEYS {
+                // Still full of active entries: evict the oldest window.
+                if let Some(oldest) = map
+                    .iter()
+                    .min_by_key(|(_, (_, started))| *started)
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest);
+                }
+            }
+        }
         let entry = map.entry(key.to_string()).or_insert((0, Instant::now()));
         if entry.1.elapsed() >= RATE_LIMIT_WINDOW {
             *entry = (1, Instant::now());
@@ -84,6 +100,11 @@ impl RateLimiter {
     pub fn record_success(&self, key: &str) {
         let mut map = self.inner.lock().unwrap();
         map.remove(key);
+    }
+
+    #[cfg(test)]
+    fn tracked_len(&self) -> usize {
+        self.inner.lock().unwrap().len()
     }
 }
 
@@ -118,5 +139,14 @@ mod tests {
         assert!(limiter.allow("5.6.7.8"));
         limiter.record_success("1.2.3.4");
         assert!(limiter.allow("1.2.3.4"));
+    }
+
+    #[test]
+    fn rate_limiter_bounds_tracked_keys() {
+        let limiter = RateLimiter::default();
+        for i in 0..(MAX_TRACKED_KEYS + 50) {
+            limiter.record_failure(&format!("10.0.{}.{}", i / 256, i % 256));
+        }
+        assert!(limiter.tracked_len() <= MAX_TRACKED_KEYS);
     }
 }

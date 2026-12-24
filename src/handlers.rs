@@ -178,10 +178,13 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
+use http_body_util::BodyExt;
 use prost::Message as ProstMessage;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 const ADMIN_USER_ID: &str = "admin";
@@ -319,13 +322,15 @@ fn valid_uuid(value: &str) -> bool {
 }
 
 fn client_ip(headers: &HeaderMap) -> String {
-    // Axum gives us the peer address only via ConnectInfo; the
-    // handlers use the header as a best-effort rate-limit key and
-    // fall back to a single bucket when absent. Good enough for a
-    // LAN-only, single-user relay.
+    // Axum gives us the peer address only via ConnectInfo; use the
+    // first entry in X-Forwarded-For (set by the local reverse proxy)
+    // as a best-effort rate-limit key, falling back to a single bucket.
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("unknown")
         .to_string()
 }
@@ -686,7 +691,7 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
           'border-radius:8px;background:#1f2430;color:#fff;' +
           'font:14px/1.45 -apple-system,BlinkMacSystemFont,' +
           '"Segoe UI",Roboto,sans-serif;' +
-          'box-shadow:0 4px 24px rgba(0,0,0.35);' +
+          'box-shadow:0 4px 24px rgba(0,0,0,0.35);' +
           'text-align:center;';
         document.body.appendChild(toast);
         timer = setTimeout(function () {
@@ -1062,12 +1067,26 @@ pub async fn bootstrap(
     if !auth::is_valid_password(&password) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
     }
+    {
+        let db = state.db.lock().unwrap();
+        if db
+            .is_bootstrapped()
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+        {
+            return Err(err(StatusCode::BAD_REQUEST, "already-bootstrapped"));
+        }
+    }
+    let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     let db = state.db.lock().unwrap();
-    if db.is_bootstrapped().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))? {
+    if db
+        .is_bootstrapped()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+    {
         return Err(err(StatusCode::BAD_REQUEST, "already-bootstrapped"));
     }
-    let hash = auth::hash_password(&password)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     db.set_password_hash(&hash)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(Json(json!({ "status": "ok", "data": {} })))
@@ -1096,7 +1115,10 @@ pub async fn login(
     let Some(hash) = hash else {
         return Err(err(StatusCode::BAD_REQUEST, "password-not-set"));
     };
-    if !auth::verify_password(&hash, &password) {
+    let valid = tokio::task::spawn_blocking(move || auth::verify_password(&hash, &password))
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    if !valid {
         state.rate_limiter.record_failure(&key);
         return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
     }
@@ -1251,10 +1273,15 @@ pub async fn change_password(
     let Some(hash) = hash else {
         return Err(err(StatusCode::BAD_REQUEST, "password-not-set"));
     };
-    if !auth::verify_password(&hash, &current) {
+    let valid = tokio::task::spawn_blocking(move || auth::verify_password(&hash, &current))
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    if !valid {
         return Err(err(StatusCode::BAD_REQUEST, "invalid-current-password"));
     }
-    let new_hash = auth::hash_password(&new)
+    let new_hash = tokio::task::spawn_blocking(move || auth::hash_password(&new))
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     // M2.7 (round-4 audit R4-M13): the hash update and the
     // session revocation happen in ONE transaction under ONE
@@ -1330,18 +1357,27 @@ pub async fn download_user_file(
         return Err((StatusCode::BAD_REQUEST, "User or file not found").into_response());
     };
     let path = state.config.user_file_path(&file.id);
-    let bytes = std::fs::read(&path)
+    let f = tokio::fs::File::open(&path)
+        .await
         .map_err(|_| (StatusCode::BAD_REQUEST, "User or file not found").into_response())?;
-    let mut response = Response::new(axum::body::Body::from(bytes));
+    let content_len = f.metadata().await.ok().map(|m| m.len());
+    let stream = ReaderStream::new(f);
+    let mut response = Response::new(axum::body::Body::from_stream(stream));
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
         format!("attachment;filename={}", file.id)
             .parse()
             .unwrap_or_else(|_| header::HeaderValue::from_static("attachment")),
     );
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, header::HeaderValue::from_static("application/octet-stream"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Some(len) = content_len {
+        if let Ok(v) = header::HeaderValue::from_str(&len.to_string()) {
+            response.headers_mut().insert(header::CONTENT_LENGTH, v);
+        }
+    }
     Ok(response)
 }
 
@@ -1356,13 +1392,10 @@ pub async fn upload_user_file(
     // and 50 MB for `application/encrypted-file` uploads
     // (`syncEncryptedFileSizeLimitMB`), and the official client
     // sends every upload with that content type
-    // (`loot-core/.../cloud-storage.ts` `upload()`). The limit
-    // is enforced while buffering the body, so an over-limit
-    // upload returns the JSON `file-too-large` error instead of
-    // axum's plain-text 413, the old `DefaultBodyLimit` layer
-    // in `lib.rs` rejected before the handler could answer, and
-    // its 20 MB cap made the handler's own (dead) length check
-    // unreachable for encrypted uploads.
+    // (`loot-core/.../cloud-storage.ts` `upload()`). Stream the
+    // body directly to a temp file while enforcing the limit so a
+    // 50 MB upload stays well under the 128 MB MemoryMax cgroup
+    // and still returns JSON `file-too-large` on overflow.
     let is_encrypted = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1372,10 +1405,6 @@ pub async fn upload_user_file(
         MAX_UPLOAD_ENCRYPTED_BYTES
     } else {
         MAX_UPLOAD_BYTES
-    };
-    let body = match axum::body::to_bytes(req.into_body(), limit).await {
-        Ok(b) => b,
-        Err(_) => return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large")),
     };
     let name_header = match headers.get("x-actual-name").and_then(|v| v.to_str().ok()) {
         None => return Err(err(StatusCode::BAD_REQUEST, "single-x-actual-name-required")),
@@ -1441,23 +1470,55 @@ pub async fn upload_user_file(
         }
     }
 
-    // Atomic write: temp file in the same directory, fsync, rename.
+    // Atomic streaming write: unique temp file in the same directory,
+    // fsync, rename. Cleaned up on any size-limit or I/O failure.
     let dest = state.config.user_file_path(&file_id);
-    std::fs::create_dir_all(&state.config.user_files_dir)
+    tokio::fs::create_dir_all(&state.config.user_files_dir)
+        .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     let tmp = state
         .config
         .user_files_dir
-        .join(format!(".{file_id}.blob.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, &body)
+        .join(format!(".{file_id}.blob.tmp-{}", Uuid::new_v4()));
+    let mut tmp_file = tokio::fs::File::create(&tmp)
+        .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    {
-        let f = std::fs::File::open(&tmp)
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-        let _ = f.sync_all();
+
+    let mut body = req.into_body();
+    let mut written: usize = 0;
+    while let Some(frame_res) = body.frame().await {
+        let frame = match frame_res {
+            Ok(f) => f,
+            Err(_) => {
+                drop(tmp_file);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(err(StatusCode::BAD_REQUEST, "upload-failed"));
+            }
+        };
+        if let Some(chunk) = frame.data_ref() {
+            written = written.saturating_add(chunk.len());
+            if written > limit {
+                drop(tmp_file);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large"));
+            }
+            if tmp_file.write_all(chunk).await.is_err() {
+                drop(tmp_file);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+            }
+        }
     }
-    std::fs::rename(&tmp, &dest)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    if tmp_file.flush().await.is_err() || tmp_file.sync_all().await.is_err() {
+        drop(tmp_file);
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+    }
+    drop(tmp_file);
+    if tokio::fs::rename(&tmp, &dest).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+    }
 
     // Group id: prefer the client's header, else keep the existing
     // file's group, else mint a fresh one for a new file.
@@ -1487,9 +1548,9 @@ pub async fn upload_user_file(
     Ok(Json(json!({ "status": "ok", "groupId": group_id })))
 }
 
-/// Minimal `%XX` URL decoding (enough for the `X-Actual-Name` header,
-/// which upstream decodes with `decodeURIComponent`). Returns `None`
-/// on a malformed escape or invalid UTF-8.
+/// Minimal `%XX` URL decoding matching JS `decodeURIComponent` (used
+/// by upstream for `X-Actual-Name`; `+` stays literal `+`). Returns
+/// `None` on a malformed escape or invalid UTF-8.
 fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1504,10 +1565,6 @@ fn percent_decode(input: &str) -> Option<String> {
                 let byte = u8::from_str_radix(hex, 16).ok()?;
                 out.push(byte);
                 i += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
             }
             b => {
                 out.push(b);
@@ -1645,16 +1702,37 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> 
         return plain_text(StatusCode::BAD_REQUEST, reason);
     }
     let group_id = file.group_id.clone().unwrap_or_default();
-    match sync_store::sync_group(
-        &state.config.user_files_dir,
-        &group_id,
-        &request.messages,
-        &request.since,
-    ) {
+    let uploaded_count = request.messages.len();
+    let user_files_dir = state.config.user_files_dir.clone();
+    let group_id_for_sync = group_id.clone();
+    let messages = request.messages;
+    let since = request.since;
+    let sync_result = match tokio::task::spawn_blocking(move || {
+        sync_store::sync_group(&user_files_dir, &group_id_for_sync, &messages, &since)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::error!("sync task join failed: {e}");
+            return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
+        }
+    };
+    match sync_result {
         Ok((trie, new_messages)) => {
+            let merkle_json = trie.to_json_string();
+            let merkle_bytes = merkle_json.len();
+            let merkle_hash = trie.hash;
+            let returned_count = new_messages.len();
+            tracing::debug!(
+                "sync merkle file={} group={} merkle={}",
+                file_id,
+                group_id,
+                merkle_json
+            );
             let response = SyncResponse {
                 messages: new_messages,
-                merkle: trie.to_json_string(),
+                merkle: merkle_json,
             };
             let bytes = response.encode_to_vec();
             let mut res = Response::new(axum::body::Body::from(bytes));
@@ -1667,12 +1745,13 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> 
                 header::HeaderValue::from_static("simple"),
             );
             tracing::info!(
-                "sync file={} group={} uploaded={} returned={} merkle={}",
+                "sync file={} group={} uploaded={} returned={} merkle_hash={:?} merkle_bytes={}",
                 file_id,
                 group_id,
-                request.messages.len(),
-                response.messages.len(),
-                response.merkle
+                uploaded_count,
+                returned_count,
+                merkle_hash,
+                merkle_bytes
             );
             res
         }

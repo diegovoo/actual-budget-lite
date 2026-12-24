@@ -378,12 +378,24 @@ async fn fallback_handler(
         // Serve the injected index for `/`, `/index.html` and any
         // path that is not an existing static file (SPA deep
         // links). Existing files (hashed bundles, icons, …) are
-        // served untouched by ServeDir below.
-        let is_existing_file = path != "/"
-            && path != "/index.html"
-            && web_dir
-                .join(path.trim_start_matches('/'))
-                .is_file();
+        // served untouched by ServeDir below. Only safe relative
+        // paths (no `..` or root components) are probed on disk.
+        let safe_rel = {
+            let trimmed = path.trim_start_matches('/');
+            !trimmed.is_empty()
+                && path != "/index.html"
+                && std::path::Path::new(trimmed)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        };
+        let is_existing_file = if safe_rel {
+            tokio::fs::metadata(web_dir.join(path.trim_start_matches('/')))
+                .await
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+        } else {
+            false
+        };
         if !is_existing_file {
             if let Ok(index) =
                 tokio::fs::read_to_string(web_dir.join("index.html")).await
