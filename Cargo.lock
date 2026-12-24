@@ -8,6 +8,7 @@ version = "0.1.15"
 dependencies = [
  "argon2",
  "axum",
+ "http-body-util",
  "prost",
  "prost-build",
  "rand",
@@ -15,6 +16,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
  "tower",
  "tower-http",
  "tracing",

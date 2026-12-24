@@ -2191,3 +2191,93 @@ async fn bank_sync_status_stubs() {
         );
     }
 }
+
+#[tokio::test]
+async fn percent_decode_preserves_plus_and_streaming_download_sets_length() {
+    let app = test_app();
+    let token = bootstrap_and_login(&app).await;
+    let file_id = "12121212-3434-5656-7878-909090909090";
+    let payload = b"streaming-budget-blob-payload";
+
+    // X-Actual-Name follows JS decodeURIComponent: '+' stays '+', '%20' -> space.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Mom+Dad%20Budget")
+        .header("x-actual-file-id", file_id)
+        .header("x-actual-format", "2")
+        .body(Body::from(payload.to_vec()))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&app, authed_req("GET", "/sync/list-user-files", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"][0]["name"], "Mom+Dad Budget");
+
+    // Download streams bytes back and includes Content-Length.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/sync/download-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-file-id", file_id)
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers().get("content-length").unwrap().to_str().unwrap(),
+        payload.len().to_string()
+    );
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&bytes[..], payload);
+
+    // /relay-notice.js has valid 4-argument rgba() shadow.
+    let (status, _headers, script) = call_get_headers(&app, "/relay-notice.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(script.contains("rgba(0,0,0,0.35)"));
+    assert!(!script.contains("rgba(0,0,0.35)"));
+}
+
+#[tokio::test]
+async fn upload_over_limit_cleans_up_temp_file() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let base = std::env::temp_dir().join(format!(
+        "actual-relay-cleanup-test-{}-{n}",
+        std::process::id()
+    ));
+    let user_files = base.join("user-files");
+    let config = Config {
+        data_dir: base.clone(),
+        server_files_dir: base.join("server-files"),
+        user_files_dir: user_files.clone(),
+        web_dir: PathBuf::from("web"),
+        host: "127.0.0.1".to_string(),
+        port: 5006,
+    };
+    let app = build_service(AppState::new(config).unwrap());
+    let token = bootstrap_and_login(&app).await;
+
+    let big = vec![0u8; 20 * 1024 * 1024 + 1];
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Too%20Big")
+        .header("x-actual-file-id", "22222222-3333-4444-5555-666666666666")
+        .body(Body::from(big))
+        .unwrap();
+    let (status, _) = call(&app, req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let leftovers: Vec<_> = std::fs::read_dir(&user_files)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "over-limit upload must not leave temp files behind: {leftovers:?}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

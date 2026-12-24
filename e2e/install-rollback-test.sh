@@ -49,7 +49,7 @@
 # Exits non-zero on any failed assertion.
 set -u
 
-CODE=$(cd "$(dirname "$0")/../code" && pwd)
+CODE=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT INT TERM
 PKG="$TMP/pkg"
@@ -112,7 +112,11 @@ exit 0
 EOF
 cat > "$STUBS/file" <<'EOF'
 #!/bin/sh
-echo "$1: ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV)"
+case "$(uname -m)" in
+  x86_64)        echo "$1: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)" ;;
+  aarch64|arm64) echo "$1: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)" ;;
+  *)             echo "$1: ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV)" ;;
+esac
 EOF
 cat > "$STUBS/id" <<'EOF'
 #!/bin/sh
@@ -144,14 +148,15 @@ check() {
 }
 
 # Package contents for scenario 1 (the "good" 0.1.5 build).
-cp "$CODE/target/release/actual-relay" "$PKG/actual-relay"
+BIN="$CODE/target/release/actual-relay"
+[ -x "$BIN" ] || BIN="$CODE/target/debug/actual-relay"
+cp "$BIN" "$PKG/actual-relay"
 cp "$CODE/backup.sh" "$CODE/install.sh" "$CODE/actual-relay.service" \
    "$CODE/actual-relay-backup.service" "$CODE/actual-relay-backup.timer" "$PKG/"
 echo "web-v1" > "$PKG/web/index.html"
 echo "0.1.5" > "$PKG/VERSION"
 GOOD_SUM=$(sha256sum "$PKG/actual-relay" | cut -d' ' -f1)
 export GOOD_SUM
-GOOD_SERVICE_SUM=$(sha256sum "$PKG/actual-relay.service" | cut -d' ' -f1)
 GOOD_BACKUP_SUM=$(sha256sum "$PKG/backup.sh" | cut -d' ' -f1)
 
 run_install() {
@@ -175,6 +180,9 @@ check "scenario 1 no .prev on fresh install" test ! -e "$INSTALL/actual-relay.pr
 check "scenario 1 service stopped in-script" grep -q "stop actual-relay" "$SYSTEMCTL_LOG"
 check "scenario 1 time-wait-sync enable attempted" grep -q "enable systemd-time-wait-sync.service" "$SYSTEMCTL_LOG"
 check "scenario 1 service file waits for time-wait-sync" grep -q "systemd-time-wait-sync.service" "$SYSD/actual-relay.service"
+check "scenario 1 unit files are mode 0644" sh -c '[ "$(stat -c %a "$1/actual-relay.service")" = "644" ] && [ "$(stat -c %a "$1/actual-relay-backup.timer")" = "644" ]' -- "$SYSD"
+# Capture checksum of the installed (templated) service file for rollback checks.
+GOOD_SERVICE_SUM=$(sha256sum "$SYSD/actual-relay.service" | cut -d' ' -f1)
 
 echo "== Scenario 2: bad upgrade, /health still reports old version =="
 echo "bad-binary-v2" > "$PKG/actual-relay"
@@ -189,10 +197,12 @@ check "scenario 2 binary restored to previous" test "$(sha256sum "$INSTALL/actua
 check "scenario 2 web restored to previous" grep -q "web-v1" "$INSTALL/web/index.html"
 check "scenario 2 service stopped in-script" grep -q "stop actual-relay" "$SYSTEMCTL_LOG"
 check "scenario 2 rollback verifies restored version" grep -q "ROLLBACK: previous version 0.1.5 is back up" "$TMP/install-out.log"
-check "scenario 2 service .prev kept" test -f "$SYSD/actual-relay.service.prev"
-check "scenario 2 backup timer .prev kept" test -f "$SYSD/actual-relay-backup.timer.prev"
+check "scenario 2 service .prev kept in install dir" test -f "$INSTALL/actual-relay.service.prev"
+check "scenario 2 backup timer .prev kept in install dir" test -f "$INSTALL/actual-relay-backup.timer.prev"
+check "scenario 2 no .prev left in systemd dir" test ! -e "$SYSD/actual-relay.service.prev"
 check "scenario 2 backup.sh .prev kept" test -f "$INSTALL/backup.sh.prev"
 check "scenario 2 service file restored" test "$(sha256sum "$SYSD/actual-relay.service" | cut -d' ' -f1)" = "$GOOD_SERVICE_SUM"
+check "scenario 2 restored unit file is mode 0644" test "$(stat -c %a "$SYSD/actual-relay.service")" = "644"
 check "scenario 2 backup.sh restored" test "$(sha256sum "$INSTALL/backup.sh" | cut -d' ' -f1)" = "$GOOD_BACKUP_SUM"
 
 echo "== Scenario 3: bad upgrade, relay never comes up =="
@@ -209,7 +219,7 @@ check "scenario 3 web restored to previous" grep -q "web-v1" "$INSTALL/web/index
 check "scenario 3 rollback verifies restored version" grep -q "ROLLBACK: previous version 0.1.5 is back up" "$TMP/install-out.log"
 
 echo "== Scenario 4: enable --now actual-relay.service fails =="
-cp "$CODE/target/release/actual-relay" "$PKG/actual-relay"
+cp "$BIN" "$PKG/actual-relay"
 echo "web-v4" > "$PKG/web/index.html"
 reset_markers
 touch "$TMP/fail-enable-relay"
@@ -222,7 +232,7 @@ check "scenario 4 web restored to previous" grep -q "web-v1" "$INSTALL/web/index
 check "scenario 4 rollback verifies restored version" grep -q "ROLLBACK: previous version 0.1.5 is back up" "$TMP/install-out.log"
 
 echo "== Scenario 5: bad new service file (daemon-reload rejects it) =="
-cp "$CODE/target/release/actual-relay" "$PKG/actual-relay"
+cp "$BIN" "$PKG/actual-relay"
 echo "web-v5" > "$PKG/web/index.html"
 printf '# bad-service: this unit file is broken\n[Unit]\nDescription=bad-service\n' > "$PKG/actual-relay.service"
 reset_markers

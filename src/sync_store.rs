@@ -94,6 +94,7 @@ fn open_group_db(path: &Path) -> Result<Connection, SyncError> {
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
+         PRAGMA busy_timeout=5000;
          PRAGMA cache_size = -2000;
          CREATE TABLE IF NOT EXISTS messages_binary (
            timestamp TEXT PRIMARY KEY,
@@ -120,12 +121,18 @@ pub fn sync_group(
     if !is_valid_group_id(group_id) {
         return Err(SyncError::InvalidGroupId);
     }
-    let conn = open_group_db(&group_db_path(user_files_dir, group_id))?;
+    let mut conn = open_group_db(&group_db_path(user_files_dir, group_id))?;
+
+    // Run both the pre-insert SELECT and the incoming writes inside a
+    // single IMMEDIATE transaction: prevents concurrent syncs on the
+    // same group from racing on `new_messages` or hitting SQLite's
+    // WAL deferred-transaction SQLITE_BUSY upgrade error.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
     // 1. Messages the client is missing, fetched BEFORE inserting
     //    the client's own messages (upstream order).
     let new_messages: Vec<MessageEnvelope> = {
-        let mut stmt = conn.prepare(
+        let mut stmt = tx.prepare(
             "SELECT timestamp, is_encrypted, content FROM messages_binary
              WHERE timestamp > ?1 ORDER BY timestamp",
         )?;
@@ -140,53 +147,48 @@ pub fn sync_group(
     };
 
     // 2. Store the incoming envelopes + update the Merkle trie in
-    //    one transaction.
-    let trie = {
-        let mut conn = conn;
-        let tx = conn.transaction()?;
-        let stored_merkle: Option<String> = tx
-            .query_row(
-                "SELECT merkle FROM messages_merkles WHERE id = 1",
-                [],
-                |r| r.get(0),
-            )
-            .ok();
-        let mut trie = stored_merkle
-            .as_deref()
-            .map(TrieNode::from_json_str)
-            .unwrap_or_else(TrieNode::blank);
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        for msg in messages {
-            let changes = tx.execute(
-                "INSERT OR IGNORE INTO messages_binary (timestamp, is_encrypted, content)
-                 VALUES (?1, ?2, ?3)",
-                params![msg.timestamp, msg.is_encrypted as i64, msg.content],
-            )?;
-            if changes > 0 {
-                let Some(ts) = Timestamp::parse(&msg.timestamp) else {
-                    return Err(SyncError::InvalidTimestamp);
-                };
-                if ts.millis - now_ms > Timestamp::MAX_FUTURE_DRIFT_MS {
-                    return Err(SyncError::ClockDrift);
-                }
-                trie.insert(&ts);
-            }
-        }
-        let pruned = trie.prune(2);
-        let merkle_json = pruned.to_json_string();
-        tx.execute(
-            "INSERT INTO messages_merkles (id, merkle) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET merkle = excluded.merkle",
-            params![merkle_json],
+    //    the same transaction.
+    let stored_merkle: Option<String> = tx
+        .query_row(
+            "SELECT merkle FROM messages_merkles WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let mut trie = stored_merkle
+        .as_deref()
+        .map(TrieNode::from_json_str)
+        .unwrap_or_else(TrieNode::blank);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    for msg in messages {
+        let changes = tx.execute(
+            "INSERT OR IGNORE INTO messages_binary (timestamp, is_encrypted, content)
+             VALUES (?1, ?2, ?3)",
+            params![msg.timestamp, msg.is_encrypted as i64, msg.content],
         )?;
-        tx.commit()?;
-        pruned
-    };
+        if changes > 0 {
+            let Some(ts) = Timestamp::parse(&msg.timestamp) else {
+                return Err(SyncError::InvalidTimestamp);
+            };
+            if ts.millis - now_ms > Timestamp::MAX_FUTURE_DRIFT_MS {
+                return Err(SyncError::ClockDrift);
+            }
+            trie.insert(&ts);
+        }
+    }
+    let pruned = trie.prune(2);
+    let merkle_json = pruned.to_json_string();
+    tx.execute(
+        "INSERT INTO messages_merkles (id, merkle) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET merkle = excluded.merkle",
+        params![merkle_json],
+    )?;
+    tx.commit()?;
 
-    Ok((trie, new_messages))
+    Ok((pruned, new_messages))
 }
 
 /// Delete a group's sync state (used by `reset-user-file`):
@@ -331,5 +333,26 @@ mod tests {
         let (_, back) = sync_group(&dir, group, &[], T0).unwrap();
         assert!(back.is_empty());
         assert!(reset_group(&dir, group).is_ok(), "reset twice is fine");
+    }
+
+    #[test]
+    fn concurrent_syncs_same_group_do_not_fail() {
+        let dir = tmp_dir();
+        let group = "66666666-6666-6666-6666-666666666666";
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    let ts = format!("2026-12-08T10:00:00.000Z-{i:04X}-AAAAAAAAAAAAAAAA");
+                    let content = msg_content("transactions", &format!("r-{i}"), "amount", "N:1");
+                    sync_group(&dir, group, &[envelope(&ts, &content, false)], T0).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let (_, back) = sync_group(&dir, group, &[], T0).unwrap();
+        assert_eq!(back.len(), 8);
     }
 }
