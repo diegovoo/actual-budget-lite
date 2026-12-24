@@ -249,7 +249,7 @@ fn validate_token(state: &App, token: &str) -> Result<String, (StatusCode, Json<
             "token-not-found",
         ));
     }
-    let db = state.db.lock().unwrap();
+    let db = state.db();
     match db.validate_token(token) {
         Ok(Some(user_id)) => Ok(user_id),
         Ok(None) => Err(err_with_details(
@@ -337,15 +337,30 @@ fn client_ip(headers: &HeaderMap) -> String {
 
 // -- health ------------------------------------------------------------
 
-pub async fn health() -> Json<serde_json::Value> {
-    Json(json!({
-        "status": "ok",
-        "name": "actual-relay",
-        "version": env!("CARGO_PKG_VERSION"),
-        "milestone": "M1+M2",
-        "sync": "implemented",
-        "target": std::env::consts::ARCH,
-    }))
+pub async fn health(State(state): State<App>) -> (StatusCode, Json<serde_json::Value>) {
+    if let Err(e) = state.db().ping() {
+        tracing::error!("health check database ping failed: {e}");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "error",
+                "reason": "database-unavailable",
+                "name": "actual-relay",
+                "version": env!("CARGO_PKG_VERSION"),
+            })),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "name": "actual-relay",
+            "version": env!("CARGO_PKG_VERSION"),
+            "milestone": "M1+M2",
+            "sync": "implemented",
+            "target": std::env::consts::ARCH,
+        })),
+    )
 }
 
 // -- info / admin ------------------------------------------------------
@@ -556,37 +571,40 @@ pub async fn secret_check(
 /// buttons show a notice pointing here (see `relay_notice_js`);
 /// the client files on disk are still the untouched official
 /// build, the notice script is injected at serve time.
-pub async fn relay_info() -> Html<String> {
+pub async fn relay_info(State(state): State<App>) -> Html<String> {
+    let data_dir = state
+        .config
+        .data_dir
+        .display()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     Html(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>actual-relay</title></head><body>\
-         <h1>actual-relay {}</h1>\
-         <p>A tiny single-user sync relay for Actual Budget, running on a \
-         Raspberry Pi Zero W. It replaces only the sync server; the \
-         official web and iPhone clients are used unchanged (web client \
-         pinned at Actual {}).</p>\
-         <h2>What it does</h2><ul><li>Syncs budgets between the web \
-         client and the iPhone app</li><li>End-to-end encryption \
-         (keys are created and held by the clients, never by the \
-         relay)</li><li>Daily backups on the Pi</li></ul>\
-         <h2>What it does NOT do</h2><ul><li>Bank sync, no \
-         GoCardless, SimpleFIN, Pluggy.ai, Enable Banking or Akahu. \
-         The Bank Sync page in Settings still shows provider cards, \
-         with a banner explaining bank sync is not part of this \
-         relay and its buttons greyed out; clicking Set up, Link \
-         account or Set up bank sync shows a notice instead of \
-         opening the setup wizard. That is expected, not a bug in \
-         your credentials.</li><li>API keys, listing returns an \
-         empty list; creating a key is not supported. The Security \
-         section in Settings shows a banner saying so, and its \
-         buttons are greyed out.</li><li>OpenID, password login \
-         only.</li><li>Multi-user, one user, one \
-         password.</li></ul>\
-         <p>Budget data lives in /data on the Pi. \
+         <h1>actual-relay {} ({})</h1>\
+         <p>A tiny single-user sync relay for Actual Budget. It replaces \
+         only the sync server; the official web client (pinned at Actual {}) \
+         and mobile clients (such as Actuali) are used unchanged.</p>\
+         <h2>What it does</h2><ul><li>Syncs budgets across web and mobile \
+         clients</li><li>End-to-end encryption (keys are created and held \
+         by the clients, never by the relay)</li><li>Daily checksummed \
+         backups via systemd timer</li></ul>\
+         <h2>What it does NOT do</h2><ul><li>Bank sync: no GoCardless, \
+         SimpleFIN, Pluggy.ai, Enable Banking or Akahu. The Bank Sync page \
+         in Settings shows a banner and greyed-out buttons explaining that \
+         bank sync is not part of this relay.</li><li>API keys: listing \
+         returns an empty list; creating a key is not supported.</li>\
+         <li>OpenID: password login only.</li><li>Multi-user: one user, \
+         one password.</li></ul>\
+         <p>Data directory: <code>{}</code>. \
          <a href=\"/\">Open Actual Budget</a></p></body></html>",
         env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
         ACTUAL_CLIENT_VERSION,
+        data_dir,
     ))
 }
 
@@ -1047,7 +1065,7 @@ pub struct PasswordBody {
 }
 
 pub async fn needs_bootstrap(State(state): State<App>) -> Json<serde_json::Value> {
-    let bootstrapped = state.db.lock().unwrap().is_bootstrapped().unwrap_or(false);
+    let bootstrapped = state.db().is_bootstrapped().unwrap_or(false);
     Json(json!({
         "status": "ok",
         "data": {
@@ -1068,7 +1086,7 @@ pub async fn bootstrap(
         return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
     }
     {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         if db
             .is_bootstrapped()
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
@@ -1080,7 +1098,7 @@ pub async fn bootstrap(
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    let db = state.db.lock().unwrap();
+    let db = state.db();
     if db
         .is_bootstrapped()
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
@@ -1108,7 +1126,7 @@ pub async fn login(
     }
     let password = body.password.unwrap_or_default();
     let hash = {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         db.password_hash()
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
     };
@@ -1125,7 +1143,7 @@ pub async fn login(
     state.rate_limiter.record_success(&key);
     let token = auth::new_token();
     {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         db.create_session(&token, ADMIN_USER_ID)
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     }
@@ -1233,9 +1251,7 @@ pub async fn logout(
         return Err(err(StatusCode::BAD_REQUEST, "invalid-token"));
     };
     state
-        .db
-        .lock()
-        .unwrap()
+        .db()
         .delete_session(&token)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(Json(json!({ "status": "ok", "data": {} })))
@@ -1266,7 +1282,7 @@ pub async fn change_password(
         return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
     }
     let hash = {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         db.password_hash()
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
     };
@@ -1283,19 +1299,8 @@ pub async fn change_password(
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    // M2.7 (round-4 audit R4-M13): the hash update and the
-    // session revocation happen in ONE transaction under ONE
-    // lock acquisition (`AccountDb::change_password`), matching
-    // upstream (`accounts/password.js` does both in a single
-    // `accountDb.transaction()`). v0.1.6 did them as two separate
-    // lock acquisitions, leaving a microsecond crash window
-    // where the password had changed but old sessions stayed
-    // valid. The caller's own token dies too, the client must
-    // log in again after a password change.
     state
-        .db
-        .lock()
-        .unwrap()
+        .db()
         .change_password(&new_hash)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(Json(json!({ "status": "ok", "data": {} })))
@@ -1321,9 +1326,7 @@ pub async fn list_user_files(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     let _user_id = require_session(&state, &headers)?;
     let files = state
-        .db
-        .lock()
-        .unwrap()
+        .db()
         .list_files()
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(Json(json!({
@@ -1349,7 +1352,7 @@ pub async fn download_user_file(
     let _user_id = require_session(&state, &headers).map_err(|e| e.into_response())?;
     let file_id = file_id_header(&headers)?;
     let file = {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         db.get_file(&file_id)
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response())?
     };
@@ -1442,7 +1445,7 @@ pub async fn upload_user_file(
         .map(str::to_string);
 
     let existing = {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         db.get_file(&file_id)
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
     };
@@ -1539,9 +1542,7 @@ pub async fn upload_user_file(
         deleted: false,
     };
     state
-        .db
-        .lock()
-        .unwrap()
+        .db()
         .upsert_file(&record)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
 
@@ -1632,7 +1633,7 @@ fn validate_synced_file(
     None
 }
 
-pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn sync(State(state): State<App>, headers: HeaderMap, req: Request<Body>) -> Response {
     let user_id = match require_session(&state, &headers) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
@@ -1640,14 +1641,16 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> 
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    if content_type.starts_with("application/actual-sync") && body.len() > MAX_SYNC_BYTES {
-        return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response();
-    }
-    if body.len() > MAX_SYNC_ENCRYPTED_BYTES {
-        return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response();
-    }
+        .unwrap_or("");
+    let limit = if content_type.starts_with("application/actual-sync") {
+        MAX_SYNC_BYTES
+    } else {
+        MAX_SYNC_ENCRYPTED_BYTES
+    };
+    let body = match axum::body::to_bytes(req.into_body(), limit).await {
+        Ok(b) => b,
+        Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response(),
+    };
     let request = match SyncRequest::decode(&body[..]) {
         Ok(r) => r,
         Err(e) => {
@@ -1674,7 +1677,7 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, body: Bytes) -> 
     if file_id.is_empty() || !valid_uuid(&file_id) {
         return plain_text(StatusCode::BAD_REQUEST, "invalid fileId");
     }
-    let file = match state.db.lock().unwrap().get_file(&file_id) {
+    let file = match state.db().get_file(&file_id) {
         Ok(Some(f)) if !f.deleted => f,
         Ok(_) => return plain_text(StatusCode::BAD_REQUEST, "file-not-found"),
         Err(e) => {
@@ -1787,7 +1790,7 @@ fn file_from_body(
     let Some(id) = body.file_id.as_deref().filter(|s| valid_uuid(s)) else {
         return Err(err(StatusCode::BAD_REQUEST, "file-not-found"));
     };
-    match state.db.lock().unwrap().get_file(id) {
+    match state.db().get_file(id) {
         Ok(Some(f)) if !f.deleted => Ok(f),
         Ok(_) => Err(err(StatusCode::BAD_REQUEST, "file-not-found")),
         Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")),
@@ -1826,7 +1829,7 @@ pub async fn get_user_file_info(
         let _ = r;
         err(StatusCode::BAD_REQUEST, "file-not-found")
     })?;
-    let file = match state.db.lock().unwrap().get_file(&file_id) {
+    let file = match state.db().get_file(&file_id) {
         Ok(Some(f)) if !f.deleted => f,
         Ok(_) => return Err(err(StatusCode::BAD_REQUEST, "file-not-found")),
         Err(_) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")),
@@ -1872,9 +1875,7 @@ pub async fn update_user_filename(
         return Err(err(StatusCode::BAD_REQUEST, "invalid-name"));
     };
     state
-        .db
-        .lock()
-        .unwrap()
+        .db()
         .rename_file(&file.id, &name)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(ok_response())
@@ -1915,7 +1916,7 @@ pub async fn delete_user_file(
     let Some(id) = body.file_id.as_deref().filter(|s| valid_uuid(s)) else {
         return plain_text(StatusCode::BAD_REQUEST, "file-not-found");
     };
-    let file = match state.db.lock().unwrap().get_file(id) {
+    let file = match state.db().get_file(id) {
         Ok(Some(f)) if !f.deleted => f,
         Ok(_) => return plain_text(StatusCode::BAD_REQUEST, "file-not-found"),
         Err(_) => {
@@ -1925,7 +1926,7 @@ pub async fn delete_user_file(
     if let Err(e) = require_file_owner(&file, &user_id) {
         return e.into_response();
     }
-    if let Err(e) = state.db.lock().unwrap().mark_file_deleted(&file.id) {
+    if let Err(e) = state.db().mark_file_deleted(&file.id) {
         let _ = e;
         return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
     }
@@ -1946,7 +1947,7 @@ pub async fn reset_user_file(
     require_file_owner(&file, &user_id)?;
     let old_group = file.group_id.clone();
     {
-        let db = state.db.lock().unwrap();
+        let db = state.db();
         db.clear_file_group(&file.id)
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     }
@@ -2016,9 +2017,7 @@ pub async fn user_create_key(
         return Err(err(StatusCode::BAD_REQUEST, "invalid-key"));
     };
     state
-        .db
-        .lock()
-        .unwrap()
+        .db()
         .set_file_key(&file.id, Some(&key_id), body.key_salt.as_deref(), body.test_content.as_deref())
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     Ok(ok_response())

@@ -36,7 +36,7 @@ the postbox they sync through.
 
 It was built to run 24/7 on very small hardware, it is developed
 and tested on a Raspberry Pi Zero W (ARMv6, 512 MB RAM), where it
-uses roughly **24 MB of RAM** and a single thread, but it is plain
+uses roughly **4–5 MB of RAM** idle and a single thread, but it is plain
 portable Rust and builds for any target Cargo supports.
 
 > **Not affiliated with the Actual Budget project.** This is an

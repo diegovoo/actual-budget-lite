@@ -31,6 +31,13 @@ use crate::crdt::{Timestamp, TrieNode};
 use crate::proto::sync::MessageEnvelope;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Serializes in-process group DB operations so concurrent sync/reset
+/// requests never collide on SQLite WAL creation or write locks, while
+/// `busy_timeout` still handles external readers such as `backup.sh`.
+static GROUP_DB_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -91,10 +98,12 @@ fn open_group_db(path: &Path) -> Result<Connection, SyncError> {
         let _ = std::fs::create_dir_all(parent);
     }
     let conn = Connection::open(path)?;
+    // Set busy_timeout BEFORE journal_mode=WAL so concurrent opens on a
+    // brand-new group DB wait instead of immediately returning SQLITE_BUSY.
+    conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
-         PRAGMA busy_timeout=5000;
          PRAGMA cache_size = -2000;
          CREATE TABLE IF NOT EXISTS messages_binary (
            timestamp TEXT PRIMARY KEY,
@@ -121,6 +130,7 @@ pub fn sync_group(
     if !is_valid_group_id(group_id) {
         return Err(SyncError::InvalidGroupId);
     }
+    let _guard = GROUP_DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut conn = open_group_db(&group_db_path(user_files_dir, group_id))?;
 
     // Run both the pre-insert SELECT and the incoming writes inside a
@@ -197,6 +207,7 @@ pub fn reset_group(user_files_dir: &Path, group_id: &str) -> Result<(), SyncErro
     if !is_valid_group_id(group_id) {
         return Err(SyncError::InvalidGroupId);
     }
+    let _guard = GROUP_DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = group_db_path(user_files_dir, group_id);
     match std::fs::remove_file(&path) {
         Ok(()) => {}

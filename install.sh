@@ -60,9 +60,9 @@
 #        -H 'Content-Type: application/json' \
 #        -d '{"password": "a-long-password"}'
 #      The password is stored only as an Argon2id hash in
-#      /data/server-files/account.sqlite, on this machine. Nobody else
-#      (including Muse) sees it. A failed bootstrap here does NOT
-#      roll back: the install is already verified good by then.
+#      /data/server-files/account.sqlite, on this machine. A failed
+#      bootstrap here does NOT roll back: the install is already
+#      verified good by then.
 #
 # To uninstall: sudo systemctl stop actual-relay; sudo systemctl
 # disable actual-relay; sudo rm /etc/systemd/system/actual-relay.service
@@ -287,6 +287,15 @@ if [ -d web ]; then
     || fail_with_rollback "failed to copy the new web client"
   chmod -R a+rX "$INSTALL_DIR/web" \
     || fail_with_rollback "failed to chmod the new web client"
+elif [ -f "$INSTALL_DIR/web.prev/index.html" ]; then
+  # Prebuilt GitHub Release tarballs omit web/. Preserve an already-
+  # installed web client on upgrade instead of replacing it with an
+  # empty directory.
+  cp -r "$INSTALL_DIR/web.prev" "$INSTALL_DIR/web" \
+    || fail_with_rollback "failed to preserve the existing web client"
+  chmod -R a+rX "$INSTALL_DIR/web" \
+    || fail_with_rollback "failed to chmod the preserved web client"
+  echo "Preserved existing web client from $INSTALL_DIR/web.prev"
 else
   mkdir -p "$INSTALL_DIR/web" \
     || fail_with_rollback "failed to create the web directory"

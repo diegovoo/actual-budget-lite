@@ -52,10 +52,10 @@ impl AccountDb {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
-             PRAGMA busy_timeout=5000;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS auth (
                id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -312,6 +312,19 @@ impl AccountDb {
         Ok(())
     }
 
+    /// Quick liveness check used by `GET /health` to verify `account.sqlite`
+    /// is still readable.
+    pub fn ping(&self) -> Result<(), rusqlite::Error> {
+        let _: i64 = self.conn.query_row("SELECT 1", [], |r| r.get(0))?;
+        Ok(())
+    }
+
+    /// Flush and truncate the WAL file on clean shutdown so stops and
+    /// upgrades leave a clean database on disk.
+    pub fn checkpoint(&self) -> Result<(), rusqlite::Error> {
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+    }
+
     /// Store an encryption key for a file
     /// (`POST /sync/user-create-key`): key id, salt and test
     /// ciphertext. The server never sees the key itself.
@@ -415,5 +428,6 @@ mod tests {
         let got = db.get_file(&file.id).unwrap().unwrap();
         assert_eq!(got.name, "Renamed Budget");
         assert_eq!(got.group_id, file.group_id);
+        db.checkpoint().unwrap();
     }
 }

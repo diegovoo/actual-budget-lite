@@ -92,7 +92,7 @@ pub mod state;
 pub mod sync_store;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::State;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -130,6 +130,14 @@ async fn security_headers(req: Request<Body>, next: Next) -> Response {
              style-src 'self' 'unsafe-inline'; font-src 'self' data:; \
              connect-src http: https:",
         ),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        header::HeaderValue::from_static("no-referrer"),
     );
     res
 }
@@ -189,10 +197,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/sync/reset-user-file", post(handlers::reset_user_file))
         .route("/sync/user-get-key", post(handlers::user_get_key))
         .route("/sync/user-create-key", post(handlers::user_create_key))
-        .route(
-            "/sync/sync",
-            post(handlers::sync).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
-        )
+        // No DefaultBodyLimit layer on /sync/sync either: handlers::sync
+        // enforces the 20 MB / 50 MB limit while reading the body so
+        // over-limit requests get JSON `file-too-large` instead of plain text.
+        .route("/sync/sync", post(handlers::sync))
         .fallback(fallback_handler)
         .method_not_allowed_fallback(method_not_allowed_handler)
         .layer(middleware::from_fn(security_headers))
@@ -369,7 +377,7 @@ async fn fallback_handler(
                     ),
                     (header::CACHE_CONTROL, "no-cache"),
                 ],
-                rewrite_sw_index_revision(&sw),
+                rewrite_sw(&sw, &state.config.sw_bypass_prefixes),
             )
                 .into_response();
         }
@@ -415,7 +423,22 @@ async fn fallback_handler(
     let svc = ServeDir::new(web_dir.clone())
         .fallback(ServeFile::new(web_dir.join("index.html")));
     match svc.oneshot(req).await {
-        Ok(res) => res.into_response(),
+        Ok(res) => {
+            let mut res = res.into_response();
+            // Content-hashed bundles in Actual's Vite build live under
+            // /static/ and /kcab/: cache them immutably to avoid repeated
+            // re-validations against a low-power host on every reload.
+            if res.status() == StatusCode::OK
+                && (path.starts_with("/static/") || path.starts_with("/kcab/"))
+                && !res.headers().contains_key(header::CACHE_CONTROL)
+            {
+                res.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("public, max-age=31536000, immutable"),
+                );
+            }
+            res
+        }
         Err(_) => (
             StatusCode::NOT_FOUND,
             Json(json!({"status": "error", "reason": "not-found"})),
@@ -475,23 +498,83 @@ fn inject_notice_script(index_html: &str) -> String {
 /// The snippet is appended only when the precache pattern was
 /// recognised (same condition as the revision rewrite), so an
 /// unrecognised future `sw.js` is still served exactly as built.
+/// Escape a URL path prefix for inclusion inside a JS `/.../` regex literal.
+fn js_regex_escape_path(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + 8);
+    for ch in prefix.chars() {
+        match ch {
+            '/' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+            | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Add `/relay` (always) plus any configured `bypass_prefixes` (e.g.
+/// `/importer` for same-origin companion apps) to Workbox's
+/// `NavigationRoute` `denylist:[...]` so the service worker does not
+/// hijack navigations to those paths with Actual's precached `index.html`.
+/// Idempotent; no-op if `NavigationRoute` / `denylist:[` is absent.
+fn rewrite_sw_denylist(sw_js: &str, bypass_prefixes: &[String]) -> String {
+    let Some(nav_pos) = sw_js.find("NavigationRoute(") else {
+        return sw_js.to_string();
+    };
+    const NEEDLE: &str = "denylist:[";
+    let Some(rel_deny) = sw_js[nav_pos..].find(NEEDLE) else {
+        return sw_js.to_string();
+    };
+    let insert_at = nav_pos + rel_deny + NEEDLE.len();
+
+    let mut prefixes: Vec<&str> = vec!["/relay"];
+    for p in bypass_prefixes {
+        let trimmed = p.trim_end_matches('/');
+        if !trimmed.is_empty() && trimmed != "/" && !prefixes.contains(&trimmed) {
+            prefixes.push(trimmed);
+        }
+    }
+
+    let mut additions = String::new();
+    for p in prefixes {
+        let entry = format!("/^{}(?:\\/.*)?$/,", js_regex_escape_path(p));
+        if !sw_js[insert_at..].contains(&entry) {
+            additions.push_str(&entry);
+        }
+    }
+    if additions.is_empty() {
+        return sw_js.to_string();
+    }
+
+    let mut out = String::with_capacity(sw_js.len() + additions.len());
+    out.push_str(&sw_js[..insert_at]);
+    out.push_str(&additions);
+    out.push_str(&sw_js[insert_at..]);
+    out
+}
+
+fn rewrite_sw(sw_js: &str, bypass_prefixes: &[String]) -> String {
+    let with_rev = rewrite_sw_index_revision(sw_js);
+    rewrite_sw_denylist(&with_rev, bypass_prefixes)
+}
+
 fn rewrite_sw_index_revision(sw_js: &str) -> String {
     const NEEDLE: &str = "index.html\",revision:\"";
-    const SUFFIX: &str = "-relay3";
+    const SUFFIX: &str = "-relay4";
     const ACTIVATION: &str = "\n// actual-relay: activate immediately so the \
-        injected index.html is picked up without waiting for the \
-        client's update prompt (see relay README, M2.11). M2.12: \
-        also navigate open windows once (cache-guarded) so the \
-        FIRST reload after an upgrade already lands on the \
-        injected index instead of needing a second reload.\n\
+        injected index.html and denylist are picked up without waiting for the \
+        client's update prompt. Also navigate open windows once (cache-guarded) \
+        so the first reload after an upgrade lands on the updated index.\n\
         self.addEventListener('install',function(){self.skipWaiting();});\n\
         self.addEventListener('activate',function(e){e.waitUntil((async function(){\
         var ws=await self.clients.matchAll({type:'window'});\
         await self.clients.claim();\
         if(!ws.length)return;\
-        try{var c=await caches.open('actual-relay-sw-relay3');\
-        if(await c.match('/__relay_sw_relay3'))return;\
-        await c.put('/__relay_sw_relay3',new Response('1'));\
+        try{var c=await caches.open('actual-relay-sw-relay4');\
+        if(await c.match('/__relay_sw_relay4'))return;\
+        await c.put('/__relay_sw_relay4',new Response('1'));\
         for(var i=0;i<ws.length;i++){try{await ws[i].navigate(ws[i].url);}catch(_){}}\
         }catch(_){}})());});\n";
     let Some(start) = sw_js.find(NEEDLE) else {
@@ -519,7 +602,7 @@ fn rewrite_sw_index_revision(sw_js: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{inject_notice_script, rewrite_sw_index_revision};
+    use super::{inject_notice_script, rewrite_sw, rewrite_sw_denylist, rewrite_sw_index_revision};
 
     #[test]
     fn injects_notice_script_before_head_close() {
@@ -544,23 +627,34 @@ mod tests {
                   {url:\"index.html\",revision:\"4f4d77de\"},\
                   {url:\"favicon.ico\",revision:\"105b\"}])";
         let out = rewrite_sw_index_revision(sw);
-        assert!(out.contains("index.html\",revision:\"4f4d77de-relay3\""));
+        assert!(out.contains("index.html\",revision:\"4f4d77de-relay4\""));
         // Other revisions untouched, and idempotent.
         assert!(out.contains("manifest.webmanifest\",revision:\"48f0\""));
         assert!(out.contains("favicon.ico\",revision:\"105b\""));
-        // M2.11: immediate-activation snippet appended exactly once.
         assert!(out.contains("self.skipWaiting()"));
         assert!(out.contains("self.clients.claim()"));
-        // M2.12: navigate-once snippet, cache-guarded.
-        assert!(out.contains("actual-relay-sw-relay3"));
+        assert!(out.contains("actual-relay-sw-relay4"));
         assert!(out.contains(".navigate("));
         assert_eq!(rewrite_sw_index_revision(&out), out);
-        // A v0.1.10-served sw.js (-relay1, no snippet) upgrades:
-        // suffix bumped and snippet appended.
+        // Earlier -relay1 / -relay3 inputs upgrade cleanly.
         let old = sw.replace("4f4d77de", "4f4d77de-relay1");
         let upgraded = rewrite_sw_index_revision(&old);
-        assert!(upgraded.contains("4f4d77de-relay1-relay3"));
+        assert!(upgraded.contains("4f4d77de-relay1-relay4"));
         assert!(upgraded.contains("self.skipWaiting()"));
+    }
+
+    #[test]
+    fn rewrites_sw_navigation_denylist() {
+        let sw = "e.registerRoute(new e.NavigationRoute(e.createHandlerBoundToURL(\"/index.html\"),\
+                  {denylist:[/^\\/account\\/.*$/]}))";
+        let prefixes = vec!["/importer".to_string(), "/custom.app".to_string()];
+        let out = rewrite_sw_denylist(sw, &prefixes);
+        assert!(out.contains("denylist:[/^\\/relay(?:\\/.*)?$/,/^\\/importer(?:\\/.*)?$/,/^\\/custom\\.app(?:\\/.*)?$/,/^\\/account\\/.*$/]"));
+        // Idempotent.
+        assert_eq!(rewrite_sw_denylist(&out, &prefixes), out);
+        // Combined rewrite works on full sw.js shape and no-ops when absent.
+        let combined = rewrite_sw(sw, &prefixes);
+        assert_eq!(combined, out);
     }
 
     #[test]
@@ -570,6 +664,7 @@ mod tests {
         assert_eq!(rewrite_sw_index_revision(sw_null), sw_null);
         let sw_none = "self.addEventListener('fetch', () => {})";
         assert_eq!(rewrite_sw_index_revision(sw_none), sw_none);
+        assert_eq!(rewrite_sw_denylist(sw_none, &["/importer".to_string()]), sw_none);
         // Unterminated revision string: leave it alone.
         let sw_broken = "{url:\"index.html\",revision:\"abc}";
         assert_eq!(rewrite_sw_index_revision(sw_broken), sw_broken);

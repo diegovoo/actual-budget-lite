@@ -61,7 +61,7 @@ impl RateLimiter {
     /// current window. Call `record_failure` on a failed login and
     /// `record_success` on a good one.
     pub fn allow(&self, key: &str) -> bool {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match map.get(key) {
             Some((count, started)) if *count >= MAX_FAILED_ATTEMPTS && started.elapsed() < RATE_LIMIT_WINDOW => {
                 false
@@ -75,7 +75,7 @@ impl RateLimiter {
     }
 
     pub fn record_failure(&self, key: &str) {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MAX_TRACKED_KEYS && !map.contains_key(key) {
             map.retain(|_, (_, started)| started.elapsed() < RATE_LIMIT_WINDOW);
             if map.len() >= MAX_TRACKED_KEYS {
@@ -98,13 +98,13 @@ impl RateLimiter {
     }
 
     pub fn record_success(&self, key: &str) {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(key);
     }
 
     #[cfg(test)]
     fn tracked_len(&self) -> usize {
-        self.inner.lock().unwrap().len()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 

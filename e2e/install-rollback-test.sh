@@ -261,6 +261,15 @@ check "scenario 6 binary restored to previous" test "$(sha256sum "$INSTALL/actua
 check "scenario 6 web restored to previous" grep -q "web-v1" "$INSTALL/web/index.html"
 check "scenario 6 rollback verifies restored version" grep -q "ROLLBACK: previous version 0.1.5 is back up" "$TMP/install-out.log"
 
+echo "== Scenario 7: web-less release tarball upgrade preserves existing web/ =="
+rm -rf "$PKG/actual-relay" "$PKG/web"
+cp "$BIN" "$PKG/actual-relay"
+reset_markers
+RC=$(run_install)
+check "scenario 7 exits 0" test "$RC" = "0"
+check "scenario 7 preserves existing web client" grep -q "web-v1" "$INSTALL/web/index.html"
+check "scenario 7 logs web preservation" grep -q "Preserved existing web client" "$TMP/install-out.log"
+
 echo
 if [ "$FAILURES" -ne 0 ]; then
   echo "INSTALL ROLLBACK TEST FAILED: $FAILURES checks failed"

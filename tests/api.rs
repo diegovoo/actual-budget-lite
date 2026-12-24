@@ -35,6 +35,7 @@ fn test_app() -> TestService {
         web_dir: PathBuf::from("web"),
         host: "127.0.0.1".to_string(),
         port: 5006,
+        sw_bypass_prefixes: actual_relay::config::default_sw_bypass_prefixes(),
     };
     let state = AppState::new(config).unwrap();
     build_service(state)
@@ -1054,13 +1055,11 @@ async fn login_methods_active_int_info_and_owner_created_m2_2() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
     assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["relayVersion"], "0.1.15");
     assert_eq!(body["build"]["name"], env!("CARGO_PKG_NAME"));
     // /health still reports the relay version.
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.1.15");
 
     // GET /admin/owner-created/: bare JSON `true` (upstream
     // app-admin.js: res.json(ownerCount > 0)), with and without
@@ -1646,10 +1645,10 @@ async fn audit_fixes_v0_1_4() {
     let (status, body) = call(&app, json_req("GET", "/info", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["build"]["version"], "26.12.0");
-    assert_eq!(body["relayVersion"], "0.1.15");
+    assert_eq!(body["relayVersion"], env!("CARGO_PKG_VERSION"));
     let (status, body) = call(&app, json_req("GET", "/health", Value::Null)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["version"], "0.1.15");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
 
     // --- 3. 401 details ---
     // Bogus header token on /account/validate.
@@ -1811,6 +1810,7 @@ fn test_app_with_web_dir(web_dir: PathBuf) -> TestService {
         web_dir,
         host: "127.0.0.1".to_string(),
         port: 5006,
+        sw_bypass_prefixes: actual_relay::config::default_sw_bypass_prefixes(),
     };
     let state = AppState::new(config).unwrap();
     build_service(state)
@@ -1982,16 +1982,13 @@ async fn relay_notice_injection_and_openid_reason() {
         "web/sw.js on disk must stay untouched"
     );
     assert!(
-        text.contains("-relay3\""),
+        text.contains("-relay4\""),
         "served sw.js must carry the rewritten revision"
     );
-    // M2.11: immediate-activation snippet appended (the client's
-    // prompt-gated SW update otherwise pins the uninjected
-    // precached index.html on existing installs).
     assert!(text.contains("self.skipWaiting()"), "sw.js skipWaiting");
     assert!(text.contains("self.clients.claim()"), "sw.js clients.claim");
     assert!(
-        text.len() > on_disk_sw.len() + "-relay3".len(),
+        text.len() > on_disk_sw.len() + "-relay4".len(),
         "served sw.js = disk + suffix + activation snippet"
     );
 
@@ -2255,6 +2252,7 @@ async fn upload_over_limit_cleans_up_temp_file() {
         web_dir: PathBuf::from("web"),
         host: "127.0.0.1".to_string(),
         port: 5006,
+        sw_bypass_prefixes: actual_relay::config::default_sw_bypass_prefixes(),
     };
     let app = build_service(AppState::new(config).unwrap());
     let token = bootstrap_and_login(&app).await;
@@ -2280,4 +2278,65 @@ async fn upload_over_limit_cleans_up_temp_file() {
         "over-limit upload must not leave temp files behind: {leftovers:?}"
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn static_caching_security_headers_and_sw_denylist() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let web_dir = std::env::temp_dir().join(format!(
+        "actual-relay-static-test-{}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(web_dir.join("static/js")).unwrap();
+    std::fs::write(
+        web_dir.join("index.html"),
+        "<html><head><title>Actual</title></head><body></body></html>",
+    )
+    .unwrap();
+    std::fs::write(web_dir.join("static/js/app.abc123.js"), "console.log(1);").unwrap();
+    std::fs::write(
+        web_dir.join("sw.js"),
+        "precacheAndRoute([{url:\"index.html\",revision:\"deadbeef\"}]);\
+         e.registerRoute(new e.NavigationRoute(e.createHandlerBoundToURL(\"/index.html\"),\
+         {denylist:[/^\\/account\\/.*$/]}));",
+    )
+    .unwrap();
+
+    let app = test_app_with_web_dir(web_dir.clone());
+
+    // Hashed /static/ bundle gets immutable cache + nosniff + referrer-policy.
+    let (status, headers, _body) = call_get_headers(&app, "/static/js/app.abc123.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
+
+    // sw.js bypasses /relay and /importer in NavigationRoute denylist.
+    let (status, headers, sw) = call_get_headers(&app, "/sw.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
+    assert!(sw.contains("deadbeef-relay4"), "sw={sw}");
+    assert!(sw.contains("/^\\/relay(?:\\/.*)?$/,"), "sw={sw}");
+    assert!(sw.contains("/^\\/importer(?:\\/.*)?$/,"), "sw={sw}");
+
+    // /sync/sync over 20 MB plain returns JSON 413 file-too-large.
+    let token = bootstrap_and_login(&app).await;
+    let big = vec![0u8; 20 * 1024 * 1024 + 1];
+    let req = Request::builder()
+        .method("POST")
+        .uri("/sync/sync")
+        .header("x-actual-token", &token)
+        .header("content-type", "application/actual-sync")
+        .body(Body::from(big))
+        .unwrap();
+    let (status, text, content_type) = call_raw(&app, req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(content_type.contains("application/json"));
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["reason"], "file-too-large");
+
+    let _ = std::fs::remove_dir_all(&web_dir);
 }

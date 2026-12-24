@@ -4,6 +4,46 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.1.0: 2026-12-25, first production-ready release
+
+Marks the first stable `0.1.0` milestone after the `0.0.x` / early prototype
+iterations:
+
+- **Same-origin companion app compatibility (`sw.js` denylist rewrite):**
+  `sw.js` now excludes `/relay` (always) and `/importer` (plus any custom
+  `--sw-bypass-prefix` / `ACTUAL_SW_BYPASS_PREFIXES`) from Workbox's
+  `NavigationRoute` denylist (suffix `-relay4`), so Actual's service worker
+  never hijacks `/relay` or companion subpath apps like `pi-bank-importer`.
+- **Deep `/health` check & graceful shutdown (`src/main.rs`, `src/account_db.rs`):**
+  `GET /health` now verifies `account.sqlite` readability (`503` if DB fails);
+  `SIGTERM`/`SIGINT` triggers graceful shutdown followed by
+  `PRAGMA wal_checkpoint(TRUNCATE)`.
+- **Low-RAM streaming & SQLite concurrency hardening (`src/handlers.rs`, `src/sync_store.rs`):**
+  - Streams budget uploads directly to UUID-suffixed temp files (cleaning up on
+    overflow/error) and streams downloads via `ReaderStream` with `Content-Length`.
+  - Runs `sync_group` pre-insert `SELECT` and writes inside a single SQLite
+    `IMMEDIATE` transaction, sets `busy_timeout(5s)` *before* `journal_mode=WAL`,
+    and serializes in-process group DB ops (`GROUP_DB_LOCK`).
+  - Logs `merkle_hash` + `merkle_bytes` at `INFO` instead of full ~60 KB trie JSON.
+  - Offloads Argon2id and `sync_group` to `spawn_blocking`; async `..`-safe path
+    check in static fallback; JSON 413 on over-limit `/sync/sync` bodies.
+- **Static caching, security & protocol fixes (`src/lib.rs`, `src/handlers.rs`, `src/auth.rs`, `src/config.rs`):**
+  - Immutable `Cache-Control` for hashed `/static/` and `/kcab/` bundles;
+    `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+  - Preserves literal `+` in `percent_decode` (matching JS `decodeURIComponent`);
+    parses first `X-Forwarded-For` IP and caps `RateLimiter` tracked keys;
+    strict CLI `--port` and missing-flag validation; poison-safe mutex helpers;
+    fixed `rgba()` typo in `/relay-notice.js`; runtime-accurate `/relay` page.
+- **Seamless upgrades, verified backups & clean CI (`install.sh`, `backup.sh`, `.github/workflows/release.yml`):**
+  - `install.sh` preserves an existing `/opt/actual-relay/web` when upgrading from
+    web-less GitHub Release tarballs, sets `0644` on systemd units, and stores
+    unit `.prev` backups in `$INSTALL_DIR`.
+  - `backup.sh` writes to a temp archive and verifies `gzip -t` before publishing
+    or pruning older backups (configurable via `ACTUAL_BACKUP_KEEP`).
+  - Release CI enforces that `v*` tags match `Cargo.toml`; all E2E suites
+    (`e2e/e2e.py`, `e2e/restore-drill.py`, `e2e/install-rollback-test.sh`) pass
+    from a fresh clone; added concise `AGENTS.md`.
+
 ## 0.1.15: 2026-12-13, greyed dead buttons (M2.15)
 
 - the maintainer picked Option 2 on top of the v0.1.14 banners: dead

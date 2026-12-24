@@ -37,9 +37,10 @@ import urllib.request
 import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOAL = os.path.dirname(HERE)
-CODE = os.path.join(GOAL, "code")
+CODE = os.environ.get("ACTUAL_RELAY_CODE", os.path.dirname(HERE))
 BIN = os.path.join(CODE, "target", "release", "actual-relay")
+if not os.path.exists(BIN):
+    BIN = os.path.join(CODE, "target", "debug", "actual-relay")
 BACKUP_SH = os.path.join(CODE, "backup.sh")
 WEBDIR = os.path.join(CODE, "web")
 DATA = os.path.join(HERE, "tmp-restore-host")
