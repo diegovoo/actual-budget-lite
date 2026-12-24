@@ -60,6 +60,7 @@ set -eu
 
 DATA_DIR=${ACTUAL_DATA_DIR:-/data}
 BACKUP_DIR="$DATA_DIR/backups"
+KEEP=${ACTUAL_BACKUP_KEEP:-7}
 STAMP=$(date +%Y%m%d-%H%M%S)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -95,7 +96,7 @@ PYEOF
 
 # Budget blobs (immutable once uploaded, so a plain copy is fine).
 # Blob names are `<file-id>.blob`; in-progress uploads land in
-# `.<file-id>.blob.tmp-<pid>` and are deliberately not matched.
+# `.<file-id>.blob.tmp-<uuid>` and are deliberately not matched.
 mkdir -p "$WORK/user-files"
 for blob in "$DATA_DIR"/user-files/*.blob; do
     [ -e "$blob" ] || continue
@@ -103,22 +104,28 @@ for blob in "$DATA_DIR"/user-files/*.blob; do
 done
 
 ARCHIVE="$BACKUP_DIR/actual-relay-$STAMP.tar.gz"
-tar -czf "$ARCHIVE" -C "$WORK" .
-chmod 0600 "$ARCHIVE"
-# Integrity: one checksum file per archive (v0.1.6, round-3 audit
-# §2). Written in the same directory so the restore procedure can
-# verify the archive before extracting it: a bit-rotted archive
-# passes `tar -tzf` and is otherwise only found mid-restore.
-# sha256sum is coreutils, present on Raspberry Pi OS.
+TMP_ARCHIVE="$BACKUP_DIR/.actual-relay-$STAMP.tar.gz.tmp"
+tar -czf "$TMP_ARCHIVE" -C "$WORK" .
+# Verify archive integrity before publishing it or pruning older backups.
+gzip -t "$TMP_ARCHIVE"
+chmod 0600 "$TMP_ARCHIVE"
+mv "$TMP_ARCHIVE" "$ARCHIVE"
+
+# Integrity: one checksum file per archive. Written in the same
+# directory so the restore procedure can verify the archive before
+# extracting it.
 (cd "$BACKUP_DIR" && sha256sum "$(basename "$ARCHIVE")" > "$ARCHIVE.sha256")
 chmod 0600 "$ARCHIVE.sha256"
 echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
 echo "checksum written: $ARCHIVE.sha256"
 
-# Keep only the newest 7 backups: each archive together with its
-# .sha256 file, so a pruned archive never leaves a stray checksum
-# (or vice versa).
-for old in $(ls -t "$BACKUP_DIR"/actual-relay-*.tar.gz | tail -n +8); do
-    rm -f "$old" "$old.sha256"
+# Keep only the newest $KEEP backups, pruning each archive together
+# with its .sha256 file.
+count=0
+for f in $(ls -1t "$BACKUP_DIR"/actual-relay-*.tar.gz 2>/dev/null); do
+    count=$((count + 1))
+    if [ "$count" -gt "$KEEP" ]; then
+        rm -f "$f" "$f.sha256"
+    fi
 done
-echo "backups kept: $(ls "$BACKUP_DIR"/actual-relay-*.tar.gz 2>/dev/null | wc -l)"
+echo "backups kept: $(ls -1 "$BACKUP_DIR"/actual-relay-*.tar.gz 2>/dev/null | wc -l)"

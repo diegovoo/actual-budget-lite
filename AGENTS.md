@@ -9,7 +9,7 @@ Single-user, sync-only Rust replacement for Actual Budget's Node sync server, bu
 
 ## Architecture
 
-Single-threaded Tokio runtime (`current_thread`) + Axum 0.8 + bundled SQLite (`rusqlite`) + `prost` protobuf. CPU/disk-heavy operations (Argon2id, group sync) run via `spawn_blocking`; budget blob uploads/downloads stream directly to/from disk to stay under `MemoryMax=128M`.
+Single-threaded Tokio runtime (`current_thread`) + Axum 0.8 + bundled SQLite (`rusqlite`) + `prost` protobuf. CPU/disk-heavy operations (Argon2id, group sync) run via `spawn_blocking`; budget blob uploads/downloads stream directly to/from disk to stay under `MemoryMax=128M`. `SIGTERM`/`SIGINT` triggers graceful shutdown followed by `PRAGMA wal_checkpoint(TRUNCATE)` on `account.sqlite`.
 
 ```
 src/
@@ -50,7 +50,7 @@ src/
    - `X-Actual-Name` uses JS `decodeURIComponent` semantics (`+` stays literal `+`).
    - All responses carry COOP (`same-origin`), COEP (`require-corp`), and CSP so the web client's `SharedArrayBuffer` SQLite worker starts.
    - Unknown routes under any upstream API segment return JSON 404 (never SPA `index.html`). Trailing-slash normalization wraps the router externally (`build_service`).
-5. **Serve-time UI notices (`src/lib.rs`, `src/handlers.rs`):** `web/` on disk is never modified. `index.html` gets `<script src="/relay-notice.js" defer>` injected and `sw.js` gets its precache revision suffixed (`-relay3`) + immediate activation. Bank-sync `POST /*/status` stubs return `configured: false` to avoid unhandled promise toasts. All transforms fail safe if upstream markup changes.
+5. **Serve-time UI notices & SW bypass (`src/lib.rs`, `src/handlers.rs`):** `web/` on disk is never modified. `index.html` gets `<script src="/relay-notice.js" defer>` injected, and `sw.js` gets its precache revision suffixed (`-relay4`), immediate activation, and Workbox `NavigationRoute` denylist entries for `/relay` + `/importer` (plus `--sw-bypass-prefix` / `ACTUAL_SW_BYPASS_PREFIXES`) so same-origin companion apps are never hijacked. Hashed `/static/` and `/kcab/` bundles get immutable `Cache-Control`. Bank-sync `POST /*/status` stubs return `configured: false`. All transforms fail safe if upstream markup changes.
 
 ## Build, Test & Packaging
 

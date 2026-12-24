@@ -30,6 +30,9 @@ const { chromium } = await import(process.env.PLAYWRIGHT_CORE_PATH || "playwrigh
 
 const CODE = process.env.ACTUAL_RELAY_CODE ||
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const EXPECTED_VERSION =
+  fs.readFileSync(path.join(CODE, "Cargo.toml"), "utf8")
+    .match(/^version\s*=\s*"([^"]+)"/m)?.[1] || "";
 const BIN = path.join(CODE, "target/release/actual-relay");
 const WEB = path.join(CODE, "web");
 const BASE = "http://127.0.0.1:5006";
@@ -473,7 +476,7 @@ async function main() {
     check("relay comes up", await waitUp());
     const health = await api("GET", "/health");
     console.log("health:", JSON.stringify(health.json));
-    check("health version 0.1.15", health.json?.version === "0.1.15");
+    check(`health version ${EXPECTED_VERSION}`, health.json?.version === EXPECTED_VERSION);
     await api("POST", "/account/bootstrap", { password: PW });
     const loginRes = await api("POST", "/account/login", { password: PW });
     const token = loginRes.json.data.token;

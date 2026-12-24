@@ -4,13 +4,12 @@
 # Security notes:
 # * Runs as the unprivileged `actual` system user; it can only write
 #   to /data (its data dir) and read /opt/actual-relay.
-# * Listens ONLY on 127.0.0.1:5006 (localhost). the maintainer's deployment
-#   reaches the relay exclusively through Tailscale Serve on the Pi
-#   (`https://<your-host>.ts.net` proxies to
-#   `http://127.0.0.1:5006`); direct `:5006` from another machine
-#   does NOT connect, by design. NEVER port-forward 5006 to the
-#   internet, and do not change the host back to 0.0.0.0 without
-#   thinking about who can reach it.
+# * Listens ONLY on 127.0.0.1:5006 (localhost). Reach the relay
+#   through an HTTPS reverse proxy such as Tailscale Serve
+#   (`https://<your-host>.ts.net` -> `http://127.0.0.1:5006`); direct
+#   `:5006` from another machine does NOT connect, by design. NEVER
+#   port-forward 5006 to the internet, and do not change the host back
+#   to 0.0.0.0 without thinking about who can reach it.
 # * Logs go to the journal: `sudo journalctl -u actual-relay -f`.
 # * The Pi Zero W has no real-time clock: after a power cut it boots
 #   with a wrong clock until NTP corrects it, and the relay rejects
@@ -35,7 +34,7 @@
 #   and check that syncs work immediately once the service is up,
 #   instead of failing with a clock error.
 [Unit]
-Description=Actual Budget Rust sync relay (M1+M2)
+Description=Actual Budget Lite Rust sync relay
 After=network-online.target time-sync.target systemd-time-wait-sync.service
 Wants=network-online.target time-sync.target systemd-time-wait-sync.service
 

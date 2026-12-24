@@ -17,7 +17,8 @@ async fn main() {
 
     let config = Config::from_env_and_args();
     info!(
-        "actual-relay M1+M2 starting: data_dir={} web_dir={} port={}",
+        "actual-relay {} starting: data_dir={} web_dir={} port={}",
+        env!("CARGO_PKG_VERSION"),
         config.data_dir.display(),
         config.web_dir.display(),
         config.port
@@ -35,7 +36,38 @@ async fn main() {
         .expect("invalid listen address");
     let listener = TcpListener::bind(addr).await.expect("failed to bind");
     info!("listening on http://{addr} (LAN/Tailscale only, do not port-forward)");
+    let state_for_shutdown = state.clone();
     axum::serve(listener, NormalizedMakeService::new(state))
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server error");
+    info!("shutting down, checkpointing account database");
+    if let Err(e) = state_for_shutdown.db().checkpoint() {
+        tracing::warn!("account database checkpoint on shutdown failed: {e}");
+    };
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
 }

@@ -10,6 +10,7 @@ Usage:
 All data is a fresh test budget (random bytes). No real budget, no
 home server. Exits non-zero on any failed assertion.
 """
+import base64
 import json
 import os
 import shutil
@@ -181,32 +182,37 @@ def main():
         check("health 200", s == 200, f"got {s} {b!r}")
         check("health milestone M1+M2", json.loads(b)["milestone"] == "M1+M2", b.decode())
 
-        # Real web client (v26.12.0 browser build) is served at /.
-        import urllib.request as _u
-        req = _u.Request(BASE + "/", method="GET")
-        with _u.urlopen(req, timeout=10) as r:
-            idx = r.read().decode()
-            hdrs = r.headers
-        check("web client: index.html is the real Actual app",
-              "<title>Actual</title>" in idx, idx[:120])
-        check("web client: COOP same-origin",
-              hdrs.get("Cross-Origin-Opener-Policy") == "same-origin",
-              str(hdrs.get("Cross-Origin-Opener-Policy")))
-        check("web client: COEP require-corp",
-              hdrs.get("Cross-Origin-Embedder-Policy") == "require-corp",
-              str(hdrs.get("Cross-Origin-Embedder-Policy")))
-        check("web client: CSP present",
-              hdrs.get("Content-Security-Policy") is not None)
-        js = idx.split('src="')[1].split('"')[0]
-        s, raw = http("GET", js)
-        check("web client: entry bundle 200", s == 200, f"GET {js} -> {s}")
-        check("web client: entry bundle non-empty JS", len(raw) > 100_000,
-              f"{len(raw)} bytes")
-        s, raw = http("GET", "/sql-wasm.wasm")
-        check("web client: sql-wasm.wasm 200", s == 200, f"-> {s}")
-        s, raw = http("GET", "/login")
-        check("web client: SPA fallback /login -> index.html",
-              s == 200 and b"<title>Actual</title>" in raw, f"-> {s}")
+        # Real web client (v26.12.0 browser build) is served at / when present.
+        web_present = os.path.isfile(os.path.join(WEBDIR, "index.html"))
+        if web_present:
+            import urllib.request as _u
+            req = _u.Request(BASE + "/", method="GET")
+            with _u.urlopen(req, timeout=10) as r:
+                idx = r.read().decode()
+                hdrs = r.headers
+            check("web client: index.html is the real Actual app",
+                  "<title>Actual</title>" in idx, idx[:120])
+            check("web client: COOP same-origin",
+                  hdrs.get("Cross-Origin-Opener-Policy") == "same-origin",
+                  str(hdrs.get("Cross-Origin-Opener-Policy")))
+            check("web client: COEP require-corp",
+                  hdrs.get("Cross-Origin-Embedder-Policy") == "require-corp",
+                  str(hdrs.get("Cross-Origin-Embedder-Policy")))
+            check("web client: CSP present",
+                  hdrs.get("Content-Security-Policy") is not None)
+            js = idx.split('src="')[1].split('"')[0]
+            s, raw = http("GET", js)
+            check("web client: entry bundle 200", s == 200, f"GET {js} -> {s}")
+            check("web client: entry bundle non-empty JS", len(raw) > 100_000,
+                  f"{len(raw)} bytes")
+            s, raw = http("GET", "/sql-wasm.wasm")
+            check("web client: sql-wasm.wasm 200", s == 200, f"-> {s}")
+            s, raw = http("GET", "/login")
+            check("web client: SPA fallback /login -> index.html",
+                  s == 200 and b"<title>Actual</title>" in raw, f"-> {s}")
+        else:
+            idx = ""
+            print("SKIP web client checks (web/ not present)")
 
         s, body = j("GET", "/account/needs-bootstrap")
         check("needs-bootstrap", s == 200 and body["data"]["bootstrapped"] is False, str(body))
@@ -216,16 +222,13 @@ def main():
         check("login", s == 200 and "token" in body["data"], str(body))
         token = body["data"]["token"]
 
-        # M2.11: bank-sync provider status stubs (configured:
-        # false) so the Bank Sync settings page loads without
-        # red internal-error toasts; notice injection + SW
-        # immediate-activation snippet present.
-        check("web client: notice script injected",
-              "/relay-notice.js" in idx, idx[-200:])
-        s, raw = http("GET", "/sw.js")
-        check("web client: sw.js relay3 revision + skipWaiting",
-              s == 200 and b"-relay3" in raw and b"self.skipWaiting()" in raw,
-              f"-> {s}")
+        if web_present:
+            check("web client: notice script injected",
+                  "/relay-notice.js" in idx, idx[-200:])
+            s, raw = http("GET", "/sw.js")
+            check("web client: sw.js relay4 revision + skipWaiting",
+                  s == 200 and b"-relay4" in raw and b"self.skipWaiting()" in raw,
+                  f"-> {s}")
         for prov in ["gocardless", "simplefin", "pluggyai", "akahu",
                      "enablebanking"]:
             s, body = j("POST", f"/{prov}/status", {}, token=token)
@@ -244,7 +247,14 @@ def main():
 
         # Client A syncs the Node-oracle fixture request (real
         # @actual-app/crdt bytes): 1 plain + 1 encrypted envelope.
-        fixture = open(os.path.join(FIXDIR, "sync-request.bin"), "rb").read()
+        fixture = base64.b64decode(
+            "CncKLjIwMjYtMTItMDhUMTA6MDA6MDAuMDAwWi0wMDAwLUFBQUFBQUFBQUFBQUFBQUEaRQoMdHJh"
+            "bnNhY3Rpb25zEiQxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEaBmFtb3VudCIH"
+            "TjoxMjM0NQo6Ci4yMDI2LTEyLTA4VDEwOjAwOjAwLjAwMFotMDAwMS1BQUFBQUFBQUFBQUFBQUFB"
+            "EAEaBt6tvu8AERIkMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTExGiQyMjIyMjIy"
+            "Mi0yMjIyLTIyMjItMjIyMi0yMjIyMjIyMjIyMjIyLjE5NzAtMDEtMDFUMDA6MDA6MDAuMDAwWi0w"
+            "MDAwLTAwMDAwMDAwMDAwMDAwMDA="
+        )
         s, raw = http("POST", "/sync/sync", fixture,
                       {"X-Actual-Token": token,
                        "Content-Type": "application/actual-sync"})

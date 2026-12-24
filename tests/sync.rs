@@ -53,6 +53,7 @@ fn test_app() -> TestService {
         web_dir: PathBuf::from("web"),
         host: "127.0.0.1".to_string(),
         port: 5006,
+        sw_bypass_prefixes: actual_relay::config::default_sw_bypass_prefixes(),
     };
     let state = actual_relay::state::AppState::new(config).unwrap();
     build_service(state)
