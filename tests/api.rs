@@ -142,15 +142,16 @@ async fn full_m0_flow() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["reason"], "password-not-set");
 
-    // Bootstrap with a too-short password is rejected.
+    // Bootstrap with an empty password is rejected (matches upstream).
     let (status, _) = call(
         &app,
-        json_req("POST", "/account/bootstrap", serde_json::json!({"password": "short"})),
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": ""})),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // Bootstrap properly, then a second bootstrap is rejected.
+    // Bootstrap properly (returns an initial session token), then a
+    // second bootstrap is rejected.
     let (status, body) = call(
         &app,
         json_req("POST", "/account/bootstrap", serde_json::json!({"password": "correct horse battery staple"})),
@@ -158,6 +159,8 @@ async fn full_m0_flow() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "ok");
+    let bootstrap_token = body["data"]["token"].as_str().unwrap();
+    assert!(!bootstrap_token.is_empty());
     let (status, _) = call(
         &app,
         json_req("POST", "/account/bootstrap", serde_json::json!({"password": "another password here"})),
@@ -1982,13 +1985,13 @@ async fn relay_notice_injection_and_openid_reason() {
         "web/sw.js on disk must stay untouched"
     );
     assert!(
-        text.contains("-relay4\""),
+        text.contains("-relay5\""),
         "served sw.js must carry the rewritten revision"
     );
     assert!(text.contains("self.skipWaiting()"), "sw.js skipWaiting");
     assert!(text.contains("self.clients.claim()"), "sw.js clients.claim");
     assert!(
-        text.len() > on_disk_sw.len() + "-relay4".len(),
+        text.len() > on_disk_sw.len() + "-relay5".len(),
         "served sw.js = disk + suffix + activation snippet"
     );
 
@@ -2314,13 +2317,13 @@ async fn static_caching_security_headers_and_sw_denylist() {
     assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
     assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
 
-    // sw.js bypasses /relay and /importer in NavigationRoute denylist.
+    // sw.js bypasses /relay and /importer (including query strings) in NavigationRoute denylist.
     let (status, headers, sw) = call_get_headers(&app, "/sw.js").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers.get("cache-control").unwrap(), "no-cache");
-    assert!(sw.contains("deadbeef-relay4"), "sw={sw}");
-    assert!(sw.contains("/^\\/relay(?:\\/.*)?$/,"), "sw={sw}");
-    assert!(sw.contains("/^\\/importer(?:\\/.*)?$/,"), "sw={sw}");
+    assert!(sw.contains("deadbeef-relay5"), "sw={sw}");
+    assert!(sw.contains("/^\\/relay(?:\\/|\\?|$)/,"), "sw={sw}");
+    assert!(sw.contains("/^\\/importer(?:\\/|\\?|$)/,"), "sw={sw}");
 
     // /sync/sync over 20 MB plain returns JSON 413 file-too-large.
     let token = bootstrap_and_login(&app).await;
@@ -2337,6 +2340,174 @@ async fn static_caching_security_headers_and_sw_denylist() {
     assert!(content_type.contains("application/json"));
     let body: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(body["reason"], "file-too-large");
+
+    let _ = std::fs::remove_dir_all(&web_dir);
+}
+
+#[tokio::test]
+async fn v0_2_0_security_integrity_and_caching_regressions() {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let web_dir = std::env::temp_dir().join(format!(
+        "actual-relay-v020-test-{}-{n}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(web_dir.join("kcab")).unwrap();
+    std::fs::write(
+        web_dir.join("index.html"),
+        "<html><head><title>Actual</title></head><body></body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        web_dir.join("sw.js"),
+        "precacheAndRoute([{url:\"index.html\",revision:\"abc123\"}]);\
+         e.registerRoute(new e.NavigationRoute(e.createHandlerBoundToURL(\"/index.html\"),\
+         {denylist:[/^\\/account\\/.*$/]}));",
+    )
+    .unwrap();
+    std::fs::write(web_dir.join("kcab/sqlite3.wasm"), b"\x00asm\x01\x00\x00\x00").unwrap();
+    std::fs::write(web_dir.join("kcab/kcab.worker.abc123.js"), "self.onmessage=null;").unwrap();
+
+    let app = test_app_with_web_dir(web_dir.clone());
+
+    // 1. Short non-empty password matches upstream Actual rule, and bootstrap returns a usable token.
+    let (status, body) = call(
+        &app,
+        json_req("POST", "/account/bootstrap", serde_json::json!({"password": "hunter2"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = body["data"]["token"].as_str().unwrap().to_string();
+    let (status, vbody) = call(&app, authed_req("GET", "/account/validate", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{vbody}");
+    assert_eq!(vbody["data"]["validated"], true);
+
+    // 2. ETag + If-None-Match -> 304 Not Modified on /relay-notice.js, /, and /sw.js.
+    for path in ["/relay-notice.js", "/", "/sw.js"] {
+        let (status, headers, _body) = call_get_headers(&app, path).await;
+        assert_eq!(status, StatusCode::OK, "GET {path}");
+        let etag = headers.get("etag").expect("etag header").to_str().unwrap().to_string();
+        let req = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("if-none-match", &etag)
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "304 for {path}");
+        assert_eq!(res.headers().get("etag").unwrap().to_str().unwrap(), etag);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        assert!(bytes.is_empty(), "304 body must be empty for {path}");
+    }
+
+    // 3. /relay-notice.js covers keyboard activation and mobile Bank Sync rows.
+    let (_, _, script) = call_get_headers(&app, "/relay-notice.js").await;
+    assert!(script.contains("keydown"));
+    assert!(script.contains("bank-sync-account"));
+
+    // 4. Unhashed /kcab/sqlite3.wasm is NOT cached immutably, while hashed /kcab/ worker IS.
+    let (status, headers, _) = call_get_headers(&app, "/kcab/sqlite3.wasm").await;
+    assert_eq!(status, StatusCode::OK);
+    let wasm_cc = headers
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(!wasm_cc.contains("immutable"), "sqlite3.wasm must not be immutable: {wasm_cc}");
+    let (status, headers, _) = call_get_headers(&app, "/kcab/kcab.worker.abc123.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+
+    // 5. Strict percent-decode rejects %+1 and upload rejects empty X-Actual-Name.
+    for bad_name in ["%+1", ""] {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/sync/upload-user-file")
+            .header("x-actual-token", &token)
+            .header("x-actual-name", bad_name)
+            .header("x-actual-file-id", "aaaaaaaa-1111-2222-3333-444444444444")
+            .header("x-actual-format", "2")
+            .body(Body::from(b"blob".to_vec()))
+            .unwrap();
+        let (status, _) = call(&app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "bad name {bad_name:?}");
+    }
+
+    // 6. Duplicate X-Actual-Group-Id across two different files is rejected.
+    let shared_group = "eeeeeeee-1111-2222-3333-444444444444";
+    let req1 = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "First")
+        .header("x-actual-file-id", "11111111-aaaa-bbbb-cccc-111111111111")
+        .header("x-actual-format", "2")
+        .header("x-actual-group-id", shared_group)
+        .body(Body::from(b"blob-1".to_vec()))
+        .unwrap();
+    let (status, body) = call(&app, req1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let req2 = Request::builder()
+        .method("POST")
+        .uri("/sync/upload-user-file")
+        .header("x-actual-token", &token)
+        .header("x-actual-name", "Second")
+        .header("x-actual-file-id", "22222222-aaaa-bbbb-cccc-222222222222")
+        .header("x-actual-format", "2")
+        .header("x-actual-group-id", shared_group)
+        .body(Body::from(b"blob-2".to_vec()))
+        .unwrap();
+    let (status, body) = call(&app, req2).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["reason"], "invalid-groupId");
+
+    // 7. Spoofing leftmost X-Forwarded-For entry cannot bypass rate limit (rightmost IP is keyed).
+    for i in 0..5 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/account/login")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", format!("10.0.0.{i}, 198.51.100.7"))
+            .body(Body::from(r#"{"password":"wrong"}"#))
+            .unwrap();
+        let (status, _) = call(&app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "attempt {i}");
+    }
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/login")
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", "10.0.0.99, 198.51.100.7")
+        .body(Body::from(r#"{"password":"wrong"}"#))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+
+    // 8. change_password is also rate-limited on repeated wrong currentPassword attempts.
+    for i in 0..5 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/account/change-password")
+            .header("content-type", "application/json")
+            .header("x-actual-token", &token)
+            .header("x-forwarded-for", "198.51.100.8")
+            .body(Body::from(r#"{"currentPassword":"nope","password":"newpassword"}"#))
+            .unwrap();
+        let (status, _) = call(&app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "change-password attempt {i}");
+    }
+    let req = Request::builder()
+        .method("POST")
+        .uri("/account/change-password")
+        .header("content-type", "application/json")
+        .header("x-actual-token", &token)
+        .header("x-forwarded-for", "198.51.100.8")
+        .body(Body::from(r#"{"currentPassword":"nope","password":"newpassword"}"#))
+        .unwrap();
+    let (status, body) = call(&app, req).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
 
     let _ = std::fs::remove_dir_all(&web_dir);
 }

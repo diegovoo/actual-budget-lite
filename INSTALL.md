@@ -137,7 +137,7 @@ host. Any HTTPS reverse proxy you control works too.
 
 ## 5. First run
 
-Open the HTTPS URL, set a server password (8+ characters), create
+Open the HTTPS URL, set a server password, create
 or import a budget, and point your other clients at the same URL.
 Enable end-to-end encryption in the client if you want it, and
 store the key somewhere safe; the relay cannot recover it.

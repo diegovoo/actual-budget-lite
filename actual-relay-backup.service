@@ -10,8 +10,24 @@ User=actual
 Group=actual
 Environment=ACTUAL_DATA_DIR=/data
 ExecStart=/opt/actual-relay/backup.sh
-# The backup script only writes to /data/backups.
+# The backup script writes to /data/backups and opens live WAL SQLite DBs in
+# /data/server-files and /data/user-files (which need -shm mmap write access).
+# It runs at low priority so nightly backups never starve the sync relay on a Pi.
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryMax=128M
+TimeoutStartSec=30min
 ProtectSystem=strict
 ReadWritePaths=/data
+ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=

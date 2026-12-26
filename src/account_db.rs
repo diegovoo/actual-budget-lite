@@ -56,6 +56,7 @@ impl AccountDb {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
+             PRAGMA cache_size=-256;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS auth (
                id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -79,7 +80,9 @@ impl AccountDb {
                deleted INTEGER NOT NULL DEFAULT 0,
                created_at INTEGER NOT NULL,
                updated_at INTEGER NOT NULL
-             );",
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_files_group_id
+               ON files(group_id) WHERE group_id IS NOT NULL;",
         )?;
         // M2 migration for databases created by M0, which lacked
         // the two key columns: add them if missing.
@@ -109,9 +112,10 @@ impl AccountDb {
     // -- password -----------------------------------------------------
 
     pub fn is_bootstrapped(&self) -> Result<bool, rusqlite::Error> {
-        let n: i64 = self
+        let mut stmt = self
             .conn
-            .query_row("SELECT COUNT(*) FROM auth WHERE id = 1", [], |r| r.get(0))?;
+            .prepare_cached("SELECT COUNT(*) FROM auth WHERE id = 1")?;
+        let n: i64 = stmt.query_row([], |r| r.get(0))?;
         Ok(n > 0)
     }
 
@@ -150,9 +154,10 @@ impl AccountDb {
     }
 
     pub fn password_hash(&self) -> Result<Option<String>, rusqlite::Error> {
-        self.conn
-            .query_row("SELECT password_hash FROM auth WHERE id = 1", [], |r| r.get(0))
-            .optional()
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT password_hash FROM auth WHERE id = 1")?;
+        stmt.query_row([], |r| r.get(0)).optional()
     }
 
     // -- sessions -----------------------------------------------------
@@ -165,15 +170,41 @@ impl AccountDb {
         Ok(())
     }
 
+    /// Issue a session only if the stored password hash has not changed
+    /// since Argon2 verification started (prevents a concurrent password
+    /// rotation from being bypassed by an in-flight login with the old
+    /// password).
+    pub fn create_session_if_hash_matches(
+        &mut self,
+        expected_hash: &str,
+        token: &str,
+        user_id: &str,
+    ) -> Result<bool, rusqlite::Error> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: Option<String> = tx
+            .query_row("SELECT password_hash FROM auth WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if current.as_deref() != Some(expected_hash) {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO sessions (token, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![token, user_id, Self::now_unix()],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Returns the user id for a valid token, or `None`.
     pub fn validate_token(&self, token: &str) -> Result<Option<String>, rusqlite::Error> {
-        self.conn
-            .query_row(
-                "SELECT user_id FROM sessions WHERE token = ?1",
-                params![token],
-                |r| r.get(0),
-            )
-            .optional()
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT user_id FROM sessions WHERE token = ?1")?;
+        stmt.query_row(params![token], |r| r.get(0)).optional()
     }
 
     pub fn delete_session(&self, token: &str) -> Result<(), rusqlite::Error> {
@@ -198,31 +229,51 @@ impl AccountDb {
     // -- files --------------------------------------------------------
 
     pub fn get_file(&self, id: &str) -> Result<Option<BudgetFile>, rusqlite::Error> {
-        self.conn
-            .query_row(
-                "SELECT id, group_id, name, owner, encrypt_key_id, encrypt_meta, encrypt_salt, encrypt_test, sync_version, deleted
-                 FROM files WHERE id = ?1",
-                params![id],
-                |r| {
-                    Ok(BudgetFile {
-                        id: r.get(0)?,
-                        group_id: r.get(1)?,
-                        name: r.get(2)?,
-                        owner: r.get(3)?,
-                        encrypt_key_id: r.get(4)?,
-                        encrypt_meta: r.get(5)?,
-                        encrypt_salt: r.get(6)?,
-                        encrypt_test: r.get(7)?,
-                        sync_version: r.get(8)?,
-                        deleted: r.get::<_, i64>(9)? != 0,
-                    })
-                },
-            )
-            .optional()
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, group_id, name, owner, encrypt_key_id, encrypt_meta, encrypt_salt, encrypt_test, sync_version, deleted
+             FROM files WHERE id = ?1",
+        )?;
+        stmt.query_row(params![id], |r| {
+            Ok(BudgetFile {
+                id: r.get(0)?,
+                group_id: r.get(1)?,
+                name: r.get(2)?,
+                owner: r.get(3)?,
+                encrypt_key_id: r.get(4)?,
+                encrypt_meta: r.get(5)?,
+                encrypt_salt: r.get(6)?,
+                encrypt_test: r.get(7)?,
+                sync_version: r.get(8)?,
+                deleted: r.get::<_, i64>(9)? != 0,
+            })
+        })
+        .optional()
+    }
+
+    pub fn get_file_by_group(&self, group_id: &str) -> Result<Option<BudgetFile>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, group_id, name, owner, encrypt_key_id, encrypt_meta, encrypt_salt, encrypt_test, sync_version, deleted
+             FROM files WHERE group_id = ?1",
+        )?;
+        stmt.query_row(params![group_id], |r| {
+            Ok(BudgetFile {
+                id: r.get(0)?,
+                group_id: r.get(1)?,
+                name: r.get(2)?,
+                owner: r.get(3)?,
+                encrypt_key_id: r.get(4)?,
+                encrypt_meta: r.get(5)?,
+                encrypt_salt: r.get(6)?,
+                encrypt_test: r.get(7)?,
+                sync_version: r.get(8)?,
+                deleted: r.get::<_, i64>(9)? != 0,
+            })
+        })
+        .optional()
     }
 
     pub fn list_files(&self) -> Result<Vec<BudgetFile>, rusqlite::Error> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, group_id, name, owner, encrypt_key_id, encrypt_meta, encrypt_salt, encrypt_test, sync_version, deleted
              FROM files ORDER BY name ASC",
         )?;

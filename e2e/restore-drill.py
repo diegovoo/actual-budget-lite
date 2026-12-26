@@ -284,8 +284,14 @@ def main():
               len(wal) >= 1, f"found: {wal}")
 
         # --- Restore, EXACTLY per the fixed procedure in
-        # backup.sh's header: delete WAL sidecars, verify the
-        # checksum, then extract. ---
+        # backup.sh's header: verify the checksum FIRST (so a
+        # corrupt archive never wipes live WAL), then delete WAL
+        # sidecars and extract. ---
+        out = subprocess.run(
+            ["sha256sum", "-c", os.path.basename(archive + ".sha256")],
+            cwd=os.path.dirname(archive), capture_output=True, text=True)
+        check("sha256sum -c passes before deleting WAL (restore procedure)",
+              out.returncode == 0, out.stdout + out.stderr)
         for pat in ("server-files/*.sqlite-wal", "server-files/*.sqlite-shm",
                     "user-files/*.sqlite-wal", "user-files/*.sqlite-shm"):
             for f in glob.glob(os.path.join(DATA, pat)):
@@ -293,11 +299,6 @@ def main():
         check("WAL sidecars deleted before extract",
               not glob.glob(os.path.join(DATA, "**", "*.sqlite-wal"),
                             recursive=True))
-        out = subprocess.run(
-            ["sha256sum", "-c", os.path.basename(archive + ".sha256")],
-            cwd=os.path.dirname(archive), capture_output=True, text=True)
-        check("sha256sum -c passes before extract (restore procedure)",
-              out.returncode == 0, out.stdout + out.stderr)
         out = subprocess.run(["tar", "-xzf", archive, "-C", DATA],
                              capture_output=True, text=True, timeout=60)
         check("extract backup over data dir", out.returncode == 0,
@@ -345,6 +346,10 @@ def main():
                 proc.kill()
             except Exception:
                 pass
+        if not failures and os.environ.get("E2E_KEEP_TMP") != "1":
+            shutil.rmtree(DATA, ignore_errors=True)
+            if os.path.exists(LOG):
+                os.remove(LOG)
 
     print()
     if failures:

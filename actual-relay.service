@@ -49,11 +49,21 @@ Restart=always
 RestartSec=5
 # Keep the relay's memory footprint small on a 512 MB Pi.
 MemoryMax=128M
-# The relay only needs its data dir writable.
+# Sandboxing: only server-files and user-files need write access.
 ProtectSystem=strict
-ReadWritePaths=/data
+ReadWritePaths=/data/server-files /data/user-files
+ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

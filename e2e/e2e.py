@@ -226,8 +226,8 @@ def main():
             check("web client: notice script injected",
                   "/relay-notice.js" in idx, idx[-200:])
             s, raw = http("GET", "/sw.js")
-            check("web client: sw.js relay4 revision + skipWaiting",
-                  s == 200 and b"-relay4" in raw and b"self.skipWaiting()" in raw,
+            check("web client: sw.js relay5 revision + skipWaiting",
+                  s == 200 and b"-relay5" in raw and b"self.skipWaiting()" in raw,
                   f"-> {s}")
         for prov in ["gocardless", "simplefin", "pluggyai", "akahu",
                      "enablebanking"]:
@@ -352,12 +352,15 @@ def main():
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        if not failures and os.environ.get("E2E_KEEP_TMP") != "1":
+            shutil.rmtree(DATA, ignore_errors=True)
+            if os.path.exists(LOG):
+                os.remove(LOG)
 
     print()
     if failures:
         print(f"E2E FAILED: {len(failures)} checks failed: {failures}")
         sys.exit(1)
-    print("E2E OK: all checks passed")
 
     # M2.6 (round-3 audit §3): the restore drill is part of the
     # release flow, not a test nobody runs. Run it as the final E2E
@@ -366,7 +369,6 @@ def main():
     # the Pi. The drill is host-only (it runs the x86_64 binary),
     # so under QEMU it is skipped.
     if not QEMU:
-        print()
         print("Running restore drill (e2e/restore-drill.py) ...")
         drill = subprocess.run(
             [sys.executable, os.path.join(HERE, "restore-drill.py")])
@@ -374,6 +376,8 @@ def main():
             print("E2E FAILED: restore drill failed")
             sys.exit(1)
         print("Restore drill OK")
+
+    print("E2E OK: all checks passed")
 
 
 if __name__ == "__main__":

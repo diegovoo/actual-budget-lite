@@ -33,9 +33,10 @@ pub fn murmur3_x86_32(data: &[u8]) -> u32 {
     const C1: u32 = 0xcc9e_2d51;
     const C2: u32 = 0x1b87_3593;
     let mut h: u32 = 0;
-    let nblocks = data.len() / 4;
-    for i in 0..nblocks {
-        let mut k = u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+    let chunks = data.chunks_exact(4);
+    let tail = chunks.remainder();
+    for chunk in chunks {
+        let mut k = u32::from_le_bytes(chunk.try_into().unwrap());
         k = k.wrapping_mul(C1);
         k = k.rotate_left(15);
         k = k.wrapping_mul(C2);
@@ -44,7 +45,6 @@ pub fn murmur3_x86_32(data: &[u8]) -> u32 {
         h = h.wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
     // Tail: 1-3 leftover bytes, little-endian.
-    let tail = &data[nblocks * 4..];
     if !tail.is_empty() {
         let mut k: u32 = 0;
         if tail.len() >= 3 {
@@ -96,17 +96,44 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// Parse a canonical ISO-8601 UTC timestamp
 /// (`YYYY-MM-DDTHH:MM:SS[.fff]Z`) to milliseconds since the epoch.
-/// Returns `None` on malformed input.
+/// Returns `None` on malformed or out-of-range input.
 fn parse_iso_millis(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let time = time.strip_suffix('Z')?;
     let mut date_parts = date.split('-');
-    let year: i64 = date_parts.next()?.parse().ok()?;
-    let month: i64 = date_parts.next()?.parse().ok()?;
-    let day: i64 = date_parts.next()?.parse().ok()?;
-    if date_parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let year_s = date_parts.next()?;
+    let month_s = date_parts.next()?;
+    let day_s = date_parts.next()?;
+    if date_parts.next().is_some()
+        || year_s.len() != 4
+        || !year_s.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let year: i64 = year_s.parse().ok()?;
+    let month: i64 = month_s.parse().ok()?;
+    let day: i64 = day_s.parse().ok()?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+    {
         return None;
     }
     let (time, frac_ms) = match time.split_once('.') {
@@ -114,11 +141,14 @@ fn parse_iso_millis(s: &str) -> Option<i64> {
             if frac.is_empty() || frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            let mut f = frac.to_string();
-            while f.len() < 3 {
-                f.push('0');
+            let mut ms: i64 = 0;
+            for b in frac.bytes() {
+                ms = ms * 10 + (b - b'0') as i64;
             }
-            (t, f.parse::<i64>().ok()?)
+            for _ in frac.len()..3 {
+                ms *= 10;
+            }
+            (t, ms)
         }
         None => (time, 0),
     };
@@ -126,11 +156,12 @@ fn parse_iso_millis(s: &str) -> Option<i64> {
     let hour: i64 = time_parts.next()?.parse().ok()?;
     let min: i64 = time_parts.next()?.parse().ok()?;
     let sec: i64 = time_parts.next()?.parse().ok()?;
-    if time_parts.next().is_some() || hour > 23 || min > 59 || sec > 60 {
+    if time_parts.next().is_some() || hour > 23 || min > 59 || sec > 59 {
         return None;
     }
     let days = days_from_civil(year, month, day);
-    Some(days * 86_400_000 + hour * 3_600_000 + min * 60_000 + sec * 1000 + frac_ms)
+    days.checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000 + min * 60_000 + sec * 1000 + frac_ms)
 }
 
 fn format_iso_millis(millis: i64) -> String {
@@ -266,8 +297,36 @@ impl TrieNode {
         Value::Object(map)
     }
 
+    /// Serialise directly to JSON matching JS `JSON.stringify(trie)` key
+    /// order (integer-like child keys `'0'`, `'1'`, `'2'` first, then
+    /// `"hash"`), without building an intermediate `serde_json::Value` DOM.
     pub fn to_json_string(&self) -> String {
-        serde_json::to_string(&self.to_json()).unwrap_or_else(|_| "{}".to_string())
+        let mut out = String::with_capacity(64);
+        self.write_json(&mut out);
+        out
+    }
+
+    fn write_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        out.push('{');
+        let mut first = true;
+        for (k, child) in &self.children {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            out.push('"');
+            out.push(*k);
+            out.push_str("\":");
+            child.write_json(out);
+        }
+        if let Some(h) = self.hash {
+            if !first {
+                out.push(',');
+            }
+            let _ = write!(out, "\"hash\":{h}");
+        }
+        out.push('}');
     }
 
     pub fn from_json(value: &Value) -> Self {
@@ -291,25 +350,18 @@ impl TrieNode {
         node
     }
 
-    pub fn from_json_str(s: &str) -> Self {
-        serde_json::from_str(s)
-            .map(|v| TrieNode::from_json(&v))
-            .unwrap_or_else(|_| TrieNode::blank())
+    /// Parse a Merkle trie JSON string strictly, returning `Err` on invalid
+    /// JSON or non-object root so callers never silently reset a corrupt trie.
+    pub fn try_from_json_str(s: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(s).map_err(|e| format!("invalid merkle json: {e}"))?;
+        if !value.is_object() {
+            return Err("merkle json is not an object".to_string());
+        }
+        Ok(TrieNode::from_json(&value))
     }
 
-    fn key_for(millis: i64) -> String {
-        // floor(millis / 1000 / 60), base 3, no padding.
-        let minutes = millis.div_euclid(60_000);
-        if minutes == 0 {
-            return "0".to_string();
-        }
-        let mut n = minutes;
-        let mut digits = Vec::new();
-        while n > 0 {
-            digits.push(char::from_digit((n % 3) as u32, 3).unwrap());
-            n /= 3;
-        }
-        digits.iter().rev().collect()
+    pub fn from_json_str(s: &str) -> Self {
+        Self::try_from_json_str(s).unwrap_or_else(|_| TrieNode::blank())
     }
 
     /// Mutates the trie to insert `timestamp` (upstream `insert`):
@@ -317,9 +369,25 @@ impl TrieNode {
     pub fn insert(&mut self, ts: &Timestamp) {
         let h = ts.hash();
         self.hash = Some(self.hash.unwrap_or(0) ^ h);
-        let key = Self::key_for(ts.millis);
+        // floor(millis / 60_000) in base 3, written into a stack buffer.
+        let minutes = ts.millis.div_euclid(60_000);
+        let mut buf = [0u8; 41];
+        let digits: &[u8] = if minutes == 0 {
+            buf[0] = b'0';
+            &buf[..1]
+        } else {
+            let mut n = minutes;
+            let mut i = buf.len();
+            while n > 0 {
+                i -= 1;
+                buf[i] = b'0' + (n % 3) as u8;
+                n /= 3;
+            }
+            &buf[i..]
+        };
         let mut node = self;
-        for c in key.chars() {
+        for &b in digits {
+            let c = b as char;
             let child = node.children.entry(c).or_insert_with(|| TrieNode {
                 hash: None,
                 children: BTreeMap::new(),
@@ -337,25 +405,26 @@ impl TrieNode {
         trie
     }
 
+    /// Prune the trie in place, keeping only the last `n` children per node.
+    pub fn prune_in_place(&mut self, n: usize) {
+        if self.hash.unwrap_or(0) == 0 {
+            return;
+        }
+        while self.children.len() > n {
+            self.children.pop_first();
+        }
+        for child in self.children.values_mut() {
+            child.prune_in_place(n);
+        }
+    }
+
     /// Upstream `prune(trie, n = 2)`: if the hash is falsy (0 or
     /// absent) return the trie unchanged; otherwise keep only the
     /// last `n` children per node (sorted order), pruned
     /// recursively. Pruning is lossy by design.
     pub fn prune(&self, n: usize) -> Self {
-        if self.hash.unwrap_or(0) == 0 {
-            return self.clone();
-        }
-        let mut next = TrieNode {
-            hash: self.hash,
-            children: BTreeMap::new(),
-        };
-        let keys: Vec<char> = self.children.keys().copied().collect();
-        let keep_from = keys.len().saturating_sub(n);
-        for k in &keys[keep_from..] {
-            if let Some(child) = self.children.get(k) {
-                next.children.insert(*k, child.prune(n));
-            }
-        }
+        let mut next = self.clone();
+        next.prune_in_place(n);
         next
     }
 
@@ -564,6 +633,11 @@ mod tests {
         assert!(Timestamp::parse("2026-12-08T10:00:00.000Z-0000-AAAAAAAAAAAAAAAAAAAAA").is_none());
         assert!(Timestamp::parse("2026-13-08T10:00:00.000Z-0000-AAAAAAAAAAAAAAAA").is_none());
         assert!(Timestamp::parse("2026-12-08T10:00:00.000Z-0000-AAAAAAAAAAAAAAAA-extra").is_none());
+        // Overflowing years, leap seconds, and out-of-range calendar days are rejected.
+        assert!(Timestamp::parse("300000000-01-01T00:00:00.000Z-0000-AAAAAAAAAAAAAAAA").is_none());
+        assert!(Timestamp::parse("2026-12-08T10:00:60.000Z-0000-AAAAAAAAAAAAAAAA").is_none());
+        assert!(Timestamp::parse("2026-02-29T10:00:00.000Z-0000-AAAAAAAAAAAAAAAA").is_none());
+        assert!(Timestamp::parse("2024-02-29T10:00:00.000Z-0000-AAAAAAAAAAAAAAAA").is_some());
     }
 
     #[test]

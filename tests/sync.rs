@@ -163,7 +163,7 @@ fn envelope(ts: &str, content: Vec<u8>, encrypted: bool) -> MessageEnvelope {
     MessageEnvelope {
         timestamp: ts.to_string(),
         is_encrypted: encrypted,
-        content,
+        content: Bytes::from(content),
     }
 }
 
@@ -291,7 +291,7 @@ fn proto_round_trip_against_node_oracle() {
     assert_eq!(msg.value, "N:12345");
     assert_eq!(req.messages[1].timestamp, T2);
     assert!(req.messages[1].is_encrypted);
-    assert_eq!(req.messages[1].content, vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0x11]);
+    assert_eq!(req.messages[1].content.as_ref(), &[0xde, 0xad, 0xbe, 0xef, 0x00, 0x11]);
     assert_eq!(
         req.encode_to_vec(),
         fixture,
@@ -472,7 +472,7 @@ async fn sync_encrypted_envelopes_round_trip_verbatim() {
     let resp = decode_response(&bytes);
     assert_eq!(resp.messages.len(), 1);
     assert!(resp.messages[0].is_encrypted);
-    assert_eq!(resp.messages[0].content, cipher, "ciphertext must be byte-identical");
+    assert_eq!(resp.messages[0].content.as_ref(), cipher.as_slice(), "ciphertext must be byte-identical");
 }
 
 #[tokio::test]

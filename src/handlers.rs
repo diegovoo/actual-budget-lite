@@ -169,23 +169,56 @@
 
 use crate::account_db::BudgetFile;
 use crate::auth;
-use crate::config::{MAX_UPLOAD_BYTES, MAX_UPLOAD_ENCRYPTED_BYTES};
+use crate::config::{Config, MAX_UPLOAD_BYTES, MAX_UPLOAD_ENCRYPTED_BYTES};
 use crate::proto::sync::{SyncRequest, SyncResponse};
 use crate::state::AppState;
 use crate::sync_store::{self, SyncError};
+use crate::{etag_matches, PeerAddr};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use http_body_util::BodyExt;
 use prost::Message as ProstMessage;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
+
+/// RAII cleanup guard for staging upload temp files: if the request is
+/// aborted/dropped mid-stream or returns early on error, the temp file is
+/// deleted automatically so aborted uploads never leak SD space.
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn content_length_exceeds(headers: &HeaderMap, limit: usize) -> bool {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .is_some_and(|n| n > limit as u64)
+}
 
 const ADMIN_USER_ID: &str = "admin";
 
@@ -321,18 +354,28 @@ fn valid_uuid(value: &str) -> bool {
     Uuid::parse_str(value).is_ok()
 }
 
-fn client_ip(headers: &HeaderMap) -> String {
-    // Axum gives us the peer address only via ConnectInfo; use the
-    // first entry in X-Forwarded-For (set by the local reverse proxy)
-    // as a best-effort rate-limit key, falling back to a single bucket.
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
+fn client_ip(headers: &HeaderMap, peer: Option<PeerAddr>) -> String {
+    // Only trust X-Forwarded-For when the connection came from a local
+    // reverse proxy (loopback, e.g. Tailscale Serve) or in-process tests
+    // without a peer socket, and take the RIGHTMOST non-empty entry (the one
+    // appended by the local proxy, not client-spoofable prepended values).
+    let trust_xff = match peer {
+        Some(PeerAddr(addr)) => addr.ip().is_loopback(),
+        None => true,
+    };
+    if trust_xff {
+        if let Some(ip) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit(',').map(str::trim).find(|p| !p.is_empty()))
+        {
+            return ip.to_string();
+        }
+    }
+    match peer {
+        Some(PeerAddr(addr)) => addr.ip().to_string(),
+        None => "unknown".to_string(),
+    }
 }
 
 // -- health ------------------------------------------------------------
@@ -571,16 +614,16 @@ pub async fn secret_check(
 /// buttons show a notice pointing here (see `relay_notice_js`);
 /// the client files on disk are still the untouched official
 /// build, the notice script is injected at serve time.
-pub async fn relay_info(State(state): State<App>) -> Html<String> {
-    let data_dir = state
-        .config
+/// Pre-render the `/relay` info HTML page once per `AppState`.
+pub fn render_relay_info_html(config: &Config) -> String {
+    let data_dir = config
         .data_dir
         .display()
         .to_string()
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    Html(format!(
+    format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>actual-relay</title></head><body>\
@@ -605,7 +648,11 @@ pub async fn relay_info(State(state): State<App>) -> Html<String> {
         std::env::consts::ARCH,
         ACTUAL_CLIENT_VERSION,
         data_dir,
-    ))
+    )
+}
+
+pub async fn relay_info(State(state): State<App>) -> Html<String> {
+    Html(state.relay_info_html.clone())
 }
 
 /// M2.9: the click-interception notice script, served by the relay
@@ -652,7 +699,7 @@ pub async fn relay_info(State(state): State<App>) -> Html<String> {
 /// minimal React-DOM touch: React only rewrites `className`
 /// when its own value changes, and the 400 ms poll re-applies
 /// after any re-render) plus one `<style>` in `<head>`.
-const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
+pub const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; coverage extended
 // M2.10, v0.1.10; M2.11, v0.1.11 status stubs + SW activation;
 // M2.14, v0.1.14 banners; M2.15, v0.1.15 greyed dead buttons)
 //, served by the relay and injected into index.html at serve
@@ -977,21 +1024,51 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       (document.head || document.documentElement).appendChild(style);
     }
 
+    // Mobile Bank Sync rows render as clickable <View onClick> divs
+    // (`[data-testid="bank-sync-account"]` or `[role="button"]`) containing
+    // a "Link account" span rather than a <button>. Match those too while
+    // ignoring already-linked rows ("Edit").
+    function deadControlMessage(el) {
+      if (!el) return null;
+      if (el.tagName === 'BUTTON') return deadButtonMessage(el);
+      var text = buttonText(el);
+      if (
+        text.indexOf('Link account') !== -1 &&
+        text.indexOf('Edit') === -1
+      ) {
+        return (
+          "Bank sync isn't part of this relay. This server " +
+          "only syncs your budget, see /relay for what's " +
+          'included.'
+        );
+      }
+      return null;
+    }
+
+    function findDeadControl(target) {
+      if (!target || typeof target.closest !== 'function') return null;
+      var btn = target.closest('button');
+      if (btn) return btn;
+      return target.closest('[data-testid="bank-sync-account"], [role="button"]');
+    }
+
     function greyDeadButtons() {
       try {
         if (!document.body) return;
         ensureDeadStyle();
-        var buttons = document.querySelectorAll('button');
-        for (var i = 0; i < buttons.length; i++) {
-          var button = buttons[i];
-          var dead = deadButtonMessage(button) !== null;
-          var greyed = button.classList.contains(DEAD_CLASS);
+        var controls = document.querySelectorAll(
+          'button, [data-testid="bank-sync-account"], [role="button"]'
+        );
+        for (var i = 0; i < controls.length; i++) {
+          var control = controls[i];
+          var dead = deadControlMessage(control) !== null;
+          var greyed = control.classList.contains(DEAD_CLASS);
           if (dead && !greyed) {
-            button.classList.add(DEAD_CLASS);
-            button.setAttribute('aria-disabled', 'true');
+            control.classList.add(DEAD_CLASS);
+            control.setAttribute('aria-disabled', 'true');
           } else if (!dead && greyed) {
-            button.classList.remove(DEAD_CLASS);
-            button.removeAttribute('aria-disabled');
+            control.classList.remove(DEAD_CLASS);
+            control.removeAttribute('aria-disabled');
           }
         }
       } catch (e) {
@@ -1003,11 +1080,8 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       'click',
       function (event) {
         try {
-          var target = event.target;
-          if (!target || typeof target.closest !== 'function') return;
-          var button = target.closest('button');
-          if (!button) return;
-          var message = deadButtonMessage(button);
+          var control = findDeadControl(event.target);
+          var message = deadControlMessage(control);
           if (!message) return;
           event.preventDefault();
           event.stopPropagation();
@@ -1018,24 +1092,55 @@ const RELAY_NOTICE_JS: &str = r##"// actual-relay notice script (M2.9, v0.1.9; c
       },
       true // capture phase: run before React's root listener
     );
+
+    // Intercept keyboard Enter/Space before React Aria's usePress keyup
+    // handler triggers onPress on focused dead buttons.
+    document.addEventListener(
+      'keydown',
+      function (event) {
+        try {
+          if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') {
+            return;
+          }
+          var control = findDeadControl(event.target);
+          var message = deadControlMessage(control);
+          if (!message) return;
+          event.preventDefault();
+          event.stopPropagation();
+          showNotice(message);
+        } catch (e) {
+          // Fail safe: let the key event through untouched.
+        }
+      },
+      true
+    );
   } catch (e) {
     // Fail safe: no interception at all.
   }
 })();
 "##;
 
-/// M2.9: `GET /relay-notice.js`, the notice script above,
-/// unauthenticated like `/relay` (it contains no secrets).
-/// `no-cache` so a stale copy can never pin an old script after
-/// a relay upgrade.
-pub async fn relay_notice_js() -> Response {
+/// `GET /relay-notice.js`: served with `ETag` + `no-cache` so browsers
+/// revalidate cheaply (`304 Not Modified`) while picking up upgrades immediately.
+pub async fn relay_notice_js(State(state): State<App>, headers: HeaderMap) -> Response {
+    if etag_matches(&headers, &state.relay_notice_etag) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                (header::ETAG, state.relay_notice_etag.clone()),
+            ],
+        )
+            .into_response();
+    }
     (
         [
             (
                 header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
             ),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+            (header::ETAG, state.relay_notice_etag.clone()),
         ],
         RELAY_NOTICE_JS,
     )
@@ -1094,10 +1199,16 @@ pub async fn bootstrap(
             return Err(err(StatusCode::BAD_REQUEST, "already-bootstrapped"));
         }
     }
+    let _permit = state
+        .argon2_permits
+        .acquire()
+        .await
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
     let hash = tokio::task::spawn_blocking(move || auth::hash_password(&password))
         .await
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    let token = auth::new_token();
     let db = state.db();
     if db
         .is_bootstrapped()
@@ -1107,12 +1218,15 @@ pub async fn bootstrap(
     }
     db.set_password_hash(&hash)
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    Ok(Json(json!({ "status": "ok", "data": {} })))
+    db.create_session(&token, ADMIN_USER_ID)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    Ok(Json(json!({ "status": "ok", "data": { "token": token } })))
 }
 
 pub async fn login(
     State(state): State<App>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<PeerAddr>>,
     Json(body): Json<PasswordBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     if let Some(method) = &body.login_method {
@@ -1120,33 +1234,62 @@ pub async fn login(
             return Err(err(StatusCode::BAD_REQUEST, "invalid-login-method"));
         }
     }
-    let key = client_ip(&headers);
-    if !state.rate_limiter.allow(&key) {
+    let key = client_ip(&headers, peer.map(|axum::Extension(p)| p));
+    if !state.rate_limiter.try_acquire(&key) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "too-many-requests"));
     }
     let password = body.password.unwrap_or_default();
     let hash = {
         let db = state.db();
-        db.password_hash()
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+        match db.password_hash() {
+            Ok(h) => h,
+            Err(_) => {
+                state.rate_limiter.release_attempt(&key);
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+            }
+        }
     };
     let Some(hash) = hash else {
+        state.rate_limiter.release_attempt(&key);
         return Err(err(StatusCode::BAD_REQUEST, "password-not-set"));
     };
-    let valid = tokio::task::spawn_blocking(move || auth::verify_password(&hash, &password))
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    let _permit = match state.argon2_permits.acquire().await {
+        Ok(p) => p,
+        Err(_) => {
+            state.rate_limiter.release_attempt(&key);
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+    };
+    let hash_for_verify = hash.clone();
+    let valid =
+        match tokio::task::spawn_blocking(move || auth::verify_password(&hash_for_verify, &password))
+            .await
+        {
+            Ok(v) => v,
+            Err(_) => {
+                state.rate_limiter.release_attempt(&key);
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+            }
+        };
     if !valid {
-        state.rate_limiter.record_failure(&key);
+        return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
+    }
+    let token = auth::new_token();
+    let issued = {
+        let mut db = state.db();
+        match db.create_session_if_hash_matches(&hash, &token, ADMIN_USER_ID) {
+            Ok(ok) => ok,
+            Err(_) => {
+                state.rate_limiter.release_attempt(&key);
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+            }
+        }
+    };
+    if !issued {
+        // Password changed concurrently while Argon2 was running.
         return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
     }
     state.rate_limiter.record_success(&key);
-    let token = auth::new_token();
-    {
-        let db = state.db();
-        db.create_session(&token, ADMIN_USER_ID)
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    }
     Ok(Json(json!({ "status": "ok", "data": { "token": token } })))
 }
 
@@ -1272,6 +1415,7 @@ pub struct ChangePasswordBody {
 pub async fn change_password(
     State(state): State<App>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<PeerAddr>>,
     Json(body): Json<ChangePasswordBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     let _user_id =
@@ -1281,28 +1425,56 @@ pub async fn change_password(
     if !auth::is_valid_password(&new) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid-password"));
     }
+    let key = format!("chpw:{}", client_ip(&headers, peer.map(|axum::Extension(p)| p)));
+    if !state.rate_limiter.try_acquire(&key) {
+        return Err(err(StatusCode::TOO_MANY_REQUESTS, "too-many-requests"));
+    }
     let hash = {
         let db = state.db();
-        db.password_hash()
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+        match db.password_hash() {
+            Ok(h) => h,
+            Err(_) => {
+                state.rate_limiter.release_attempt(&key);
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+            }
+        }
     };
     let Some(hash) = hash else {
+        state.rate_limiter.release_attempt(&key);
         return Err(err(StatusCode::BAD_REQUEST, "password-not-set"));
     };
-    let valid = tokio::task::spawn_blocking(move || auth::verify_password(&hash, &current))
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    let _permit = match state.argon2_permits.acquire().await {
+        Ok(p) => p,
+        Err(_) => {
+            state.rate_limiter.release_attempt(&key);
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+    };
+    let valid = match tokio::task::spawn_blocking(move || auth::verify_password(&hash, &current)).await {
+        Ok(v) => v,
+        Err(_) => {
+            state.rate_limiter.release_attempt(&key);
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+    };
     if !valid {
         return Err(err(StatusCode::BAD_REQUEST, "invalid-current-password"));
     }
-    let new_hash = tokio::task::spawn_blocking(move || auth::hash_password(&new))
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    let new_hash = match tokio::task::spawn_blocking(move || auth::hash_password(&new)).await {
+        Ok(Ok(h)) => h,
+        _ => {
+            state.rate_limiter.release_attempt(&key);
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+    };
     state
         .db()
         .change_password(&new_hash)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+        .map_err(|_| {
+            state.rate_limiter.release_attempt(&key);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")
+        })?;
+    state.rate_limiter.record_success(&key);
     Ok(Json(json!({ "status": "ok", "data": {} })))
 }
 
@@ -1364,7 +1536,8 @@ pub async fn download_user_file(
         .await
         .map_err(|_| (StatusCode::BAD_REQUEST, "User or file not found").into_response())?;
     let content_len = f.metadata().await.ok().map(|m| m.len());
-    let stream = ReaderStream::new(f);
+    // 128 KiB buffer cuts read(2) syscalls & blocking-pool hops 32x vs the 4 KiB default.
+    let stream = ReaderStream::with_capacity(f, 128 * 1024);
     let mut response = Response::new(axum::body::Body::from_stream(stream));
     response.headers_mut().insert(
         header::CONTENT_DISPOSITION,
@@ -1390,15 +1563,6 @@ pub async fn upload_user_file(
     req: Request<Body>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     let _user_id = require_session(&state, &headers)?;
-    // M2.7 (round-4 audit R4-M2 + R4-L1): upstream limits
-    // (`load-config.js`) are 20 MB general (`fileSizeLimitMB`)
-    // and 50 MB for `application/encrypted-file` uploads
-    // (`syncEncryptedFileSizeLimitMB`), and the official client
-    // sends every upload with that content type
-    // (`loot-core/.../cloud-storage.ts` `upload()`). Stream the
-    // body directly to a temp file while enforcing the limit so a
-    // 50 MB upload stays well under the 128 MB MemoryMax cgroup
-    // and still returns JSON `file-too-large` on overflow.
     let is_encrypted = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1409,12 +1573,17 @@ pub async fn upload_user_file(
     } else {
         MAX_UPLOAD_BYTES
     };
+    // Fast-reject oversized uploads before touching disk.
+    if content_length_exceeds(&headers, limit) {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large"));
+    }
     let name_header = match headers.get("x-actual-name").and_then(|v| v.to_str().ok()) {
         None => return Err(err(StatusCode::BAD_REQUEST, "single-x-actual-name-required")),
         Some(v) => v.to_string(),
     };
-    // Upstream URL-decodes the name; a malformed escape is a bad request.
+    // Upstream URL-decodes the name; malformed escapes or empty names are rejected.
     let name = percent_decode(&name_header)
+        .filter(|n| !n.trim().is_empty())
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "invalid-name"))?;
     let file_id = match headers.get("x-actual-file-id").and_then(|v| v.to_str().ok()) {
         None => return Err(err(StatusCode::BAD_REQUEST, "fileId-required")),
@@ -1434,124 +1603,193 @@ pub async fn upload_user_file(
         .get("x-actual-encrypt-meta")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let encrypt_key_id = encrypt_meta.as_deref().and_then(|m| {
-        serde_json::from_str::<serde_json::Value>(m)
-            .ok()
-            .and_then(|v| v.get("keyId")?.as_str().map(str::to_string))
-    });
+    let encrypt_key_id = encrypt_meta
+        .as_deref()
+        .and_then(extract_encrypt_key_id)
+        .map(str::to_string);
     let sync_version = headers
         .get("x-actual-format")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let existing = {
+    // Pre-stream validation (fast fail before writing up to 50 MB to disk).
+    // Re-validated atomically under GROUP_DB_LOCK + state.db() at commit time
+    // below so concurrent reset/delete/create-key cannot cause TOCTOU desync.
+    {
         let db = state.db();
-        db.get_file(&file_id)
-            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
-    };
-    if let Some(existing) = &existing {
-        if existing.deleted {
-            return Err(err(StatusCode::BAD_REQUEST, "file-not-found"));
-        }
-        // Upstream `validateUploadedFile`: a re-upload for a
-        // different group, or encrypted with a different key, is
-        // rejected. M2.4: a re-upload that sends *no* group id at
-        // all is also rejected when the stored file still has a
-        // group, upstream compares `null` against the stored
-        // group id, so a missing header is a mismatch, not a
-        // keep-the-old-group. The only exception is after a
-        // reset, when the stored group is null: then a
-        // header-less re-upload is accepted and a fresh group id
-        // is minted below (same as a new file).
-        if existing.group_id.is_some()
-            && group_id_header.as_deref() != existing.group_id.as_deref()
-        {
-            return Err(err(StatusCode::BAD_REQUEST, "file-has-reset"));
-        }
-        if encrypt_key_id != existing.encrypt_key_id {
-            return Err(err(StatusCode::BAD_REQUEST, "file-has-new-key"));
-        }
+        validate_upload_target(
+            &db,
+            &file_id,
+            group_id_header.as_deref(),
+            encrypt_key_id.as_deref(),
+        )?;
     }
 
-    // Atomic streaming write: unique temp file in the same directory,
-    // fsync, rename. Cleaned up on any size-limit or I/O failure.
-    let dest = state.config.user_file_path(&file_id);
-    tokio::fs::create_dir_all(&state.config.user_files_dir)
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    // Stream upload directly to a unique temp file with 256 KiB buffering and
+    // RAII Drop cleanup so aborted/oversized requests never leak temp blobs.
     let tmp = state
         .config
         .user_files_dir
         .join(format!(".{file_id}.blob.tmp-{}", Uuid::new_v4()));
-    let mut tmp_file = tokio::fs::File::create(&tmp)
-        .await
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    let mut tmp_file = match tokio::fs::File::create(&tmp).await {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tokio::fs::create_dir_all(&state.config.user_files_dir)
+                .await
+                .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+            tokio::fs::File::create(&tmp)
+                .await
+                .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+        }
+        Err(_) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")),
+    };
+    tmp_file.set_max_buf_size(256 * 1024);
+    let mut tmp_guard = TempFileGuard::new(tmp.clone());
+    let mut writer = BufWriter::with_capacity(256 * 1024, tmp_file);
 
     let mut body = req.into_body();
     let mut written: usize = 0;
     while let Some(frame_res) = body.frame().await {
         let frame = match frame_res {
             Ok(f) => f,
-            Err(_) => {
-                drop(tmp_file);
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(err(StatusCode::BAD_REQUEST, "upload-failed"));
-            }
+            Err(_) => return Err(err(StatusCode::BAD_REQUEST, "upload-failed")),
         };
         if let Some(chunk) = frame.data_ref() {
             written = written.saturating_add(chunk.len());
             if written > limit {
-                drop(tmp_file);
-                let _ = tokio::fs::remove_file(&tmp).await;
                 return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large"));
             }
-            if tmp_file.write_all(chunk).await.is_err() {
-                drop(tmp_file);
-                let _ = tokio::fs::remove_file(&tmp).await;
+            if writer.write_all(chunk).await.is_err() {
                 return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
             }
         }
     }
-    if tmp_file.flush().await.is_err() || tmp_file.sync_all().await.is_err() {
-        drop(tmp_file);
-        let _ = tokio::fs::remove_file(&tmp).await;
+    if writer.flush().await.is_err() || writer.get_ref().sync_all().await.is_err() {
         return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
     }
-    drop(tmp_file);
-    if tokio::fs::rename(&tmp, &dest).await.is_err() {
-        let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+    drop(writer);
+
+    // Atomic commit under GROUP_DB_LOCK -> state.db(): re-validate metadata,
+    // swap blob with backup-and-restore on DB failure, and fsync user_files_dir.
+    let state_for_commit = state.clone();
+    let tmp_for_commit = tmp.clone();
+    let commit_res = tokio::task::spawn_blocking(move || {
+        let _group_guard = sync_store::lock_group_store();
+        let db = state_for_commit.db();
+        let existing = validate_upload_target(
+            &db,
+            &file_id,
+            group_id_header.as_deref(),
+            encrypt_key_id.as_deref(),
+        )?;
+
+        let dest = state_for_commit.config.user_file_path(&file_id);
+        let bak = state_for_commit
+            .config
+            .user_files_dir
+            .join(format!(".{file_id}.blob.bak-{}", Uuid::new_v4()));
+        let mut backed_up = false;
+        if dest.exists() {
+            std::fs::rename(&dest, &bak)
+                .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+            backed_up = true;
+        }
+        if std::fs::rename(&tmp_for_commit, &dest).is_err() {
+            if backed_up {
+                let _ = std::fs::rename(&bak, &dest);
+            }
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+        if sync_store::fsync_dir(&state_for_commit.config.user_files_dir).is_err() {
+            if backed_up {
+                let _ = std::fs::rename(&bak, &dest);
+            } else {
+                let _ = std::fs::remove_file(&dest);
+            }
+            let _ = sync_store::fsync_dir(&state_for_commit.config.user_files_dir);
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+
+        let group_id = group_id_header
+            .clone()
+            .or_else(|| existing.as_ref().and_then(|f| f.group_id.clone()))
+            .or_else(|| Some(Uuid::new_v4().to_string()));
+        let record = BudgetFile {
+            id: file_id,
+            group_id: group_id.clone(),
+            name,
+            owner: ADMIN_USER_ID.to_string(),
+            encrypt_key_id,
+            encrypt_meta,
+            encrypt_salt: None,
+            encrypt_test: None,
+            sync_version,
+            deleted: false,
+        };
+        if db.upsert_file(&record).is_err() {
+            if backed_up {
+                let _ = std::fs::rename(&bak, &dest);
+            } else {
+                let _ = std::fs::remove_file(&dest);
+            }
+            let _ = sync_store::fsync_dir(&state_for_commit.config.user_files_dir);
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"));
+        }
+        if backed_up {
+            let _ = std::fs::remove_file(&bak);
+            let _ = sync_store::fsync_dir(&state_for_commit.config.user_files_dir);
+        }
+        Ok(group_id)
+    })
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+
+    match commit_res {
+        Ok(group_id) => {
+            tmp_guard.disarm();
+            Ok(Json(json!({ "status": "ok", "groupId": group_id })))
+        }
+        Err(e) => Err(e),
     }
-
-    // Group id: prefer the client's header, else keep the existing
-    // file's group, else mint a fresh one for a new file.
-    let group_id = group_id_header
-        .clone()
-        .or_else(|| existing.as_ref().and_then(|f| f.group_id.clone()))
-        .or_else(|| Some(Uuid::new_v4().to_string()));
-    let record = BudgetFile {
-        id: file_id,
-        group_id: group_id.clone(),
-        name,
-        owner: ADMIN_USER_ID.to_string(),
-        encrypt_key_id,
-        encrypt_meta,
-        encrypt_salt: None,
-        encrypt_test: None,
-        sync_version,
-        deleted: false,
-    };
-    state
-        .db()
-        .upsert_file(&record)
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-
-    Ok(Json(json!({ "status": "ok", "groupId": group_id })))
 }
 
-/// Minimal `%XX` URL decoding matching JS `decodeURIComponent` (used
-/// by upstream for `X-Actual-Name`; `+` stays literal `+`). Returns
-/// `None` on a malformed escape or invalid UTF-8.
+fn validate_upload_target(
+    db: &crate::account_db::AccountDb,
+    file_id: &str,
+    group_id_header: Option<&str>,
+    encrypt_key_id: Option<&str>,
+) -> Result<Option<BudgetFile>, (StatusCode, Json<ErrorBody>)> {
+    let existing = db
+        .get_file(file_id)
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+    if let Some(existing) = &existing {
+        if existing.deleted {
+            return Err(err(StatusCode::BAD_REQUEST, "file-not-found"));
+        }
+        if existing.group_id.is_some() && group_id_header != existing.group_id.as_deref() {
+            return Err(err(StatusCode::BAD_REQUEST, "file-has-reset"));
+        }
+        if encrypt_key_id != existing.encrypt_key_id.as_deref() {
+            return Err(err(StatusCode::BAD_REQUEST, "file-has-new-key"));
+        }
+    }
+    // Reject client-supplied group_id already owned by a different budget file.
+    if let Some(g) = group_id_header {
+        if let Some(owner_file) = db
+            .get_file_by_group(g)
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?
+        {
+            if owner_file.id != file_id {
+                return Err(err(StatusCode::BAD_REQUEST, "invalid-groupId"));
+            }
+        }
+    }
+    Ok(existing)
+}
+
+/// Minimal `%XX` URL decoding matching JS `decodeURIComponent` (`+` stays
+/// literal `+`, and both escape chars must be ASCII hex digits so `%+1` is
+/// rejected). Returns `None` on malformed escapes or invalid UTF-8.
 fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1559,7 +1797,10 @@ fn percent_decode(input: &str) -> Option<String> {
     while i < bytes.len() {
         match bytes[i] {
             b'%' => {
-                if i + 2 >= bytes.len() {
+                if i + 2 >= bytes.len()
+                    || !bytes[i + 1].is_ascii_hexdigit()
+                    || !bytes[i + 2].is_ascii_hexdigit()
+                {
                     return None;
                 }
                 let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
@@ -1577,16 +1818,6 @@ fn percent_decode(input: &str) -> Option<String> {
 }
 
 // -- sync: M1 --------------------------------------------------------
-///
-/// `POST /sync/sync`, ported from upstream `app-sync.ts` +
-/// `sync-simple.ts`. The request body is a raw protobuf
-/// `SyncRequest`; the response is a raw protobuf `SyncResponse`.
-/// Envelopes are stored and returned verbatim, the relay never
-/// decodes `content`, so E2EE ciphertext passes through untouched.
-///
-/// Upstream sync body limits: 20 MB for `application/actual-sync`,
-/// 50 MB for encrypted-file payloads (the route layer allows 50 MB;
-/// the 20 MB check for plain sync bodies is done here).
 const MAX_SYNC_BYTES: usize = 20 * 1024 * 1024;
 const MAX_SYNC_ENCRYPTED_BYTES: usize = 50 * 1024 * 1024;
 
@@ -1594,11 +1825,19 @@ fn plain_text(status: StatusCode, text: &'static str) -> Response {
     (status, text).into_response()
 }
 
-/// Upstream `validateSyncedFile` (validation.ts): the file must be
-/// on sync format version 2+, have a group id (i.e. not be awaiting
-/// an upload after a reset), have a matching encryption key, belong
-/// to the group the client is syncing, and use the registered key.
-/// Returns the plain-text reason upstream sends on failure.
+#[derive(Deserialize)]
+struct EncryptMeta<'a> {
+    #[serde(rename = "keyId")]
+    key_id: Option<&'a str>,
+}
+
+fn extract_encrypt_key_id(meta: &str) -> Option<&str> {
+    serde_json::from_str::<EncryptMeta<'_>>(meta)
+        .ok()
+        .and_then(|m| m.key_id)
+}
+
+/// Upstream `validateSyncedFile` (validation.ts).
 fn validate_synced_file(
     file: &BudgetFile,
     group_id: Option<&str>,
@@ -1616,12 +1855,8 @@ fn validate_synced_file(
     if file.group_id.is_none() {
         return Some("file-needs-upload");
     }
-    let uploaded_key_id = file.encrypt_meta.as_deref().and_then(|m| {
-        serde_json::from_str::<serde_json::Value>(m)
-            .ok()
-            .and_then(|v| v.get("keyId")?.as_str().map(str::to_string))
-    });
-    if uploaded_key_id != file.encrypt_key_id {
+    let uploaded_key_id = file.encrypt_meta.as_deref().and_then(extract_encrypt_key_id);
+    if uploaded_key_id != file.encrypt_key_id.as_deref() {
         return Some("file-key-mismatch");
     }
     if group_id != file.group_id.as_deref() {
@@ -1647,11 +1882,16 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, req: Request<Bod
     } else {
         MAX_SYNC_ENCRYPTED_BYTES
     };
+    if content_length_exceeds(&headers, limit) {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response();
+    }
     let body = match axum::body::to_bytes(req.into_body(), limit).await {
         Ok(b) => b,
         Err(_) => return err(StatusCode::PAYLOAD_TOO_LARGE, "file-too-large").into_response(),
     };
-    let request = match SyncRequest::decode(&body[..]) {
+    // Zero-copy decode: `MessageEnvelope.content` slices directly from `body`
+    // (`bytes::Bytes`) and frees the wire buffer as soon as `messages` drops.
+    let request = match SyncRequest::decode(body) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("failed to decode SyncRequest: {e}");
@@ -1673,69 +1913,107 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, req: Request<Bod
         )
             .into_response();
     }
-    let file_id = request.file_id.clone();
+    let file_id = request.file_id;
     if file_id.is_empty() || !valid_uuid(&file_id) {
         return plain_text(StatusCode::BAD_REQUEST, "invalid fileId");
     }
-    let file = match state.db().get_file(&file_id) {
-        Ok(Some(f)) if !f.deleted => f,
-        Ok(_) => return plain_text(StatusCode::BAD_REQUEST, "file-not-found"),
-        Err(e) => {
-            tracing::error!("get_file failed: {e}");
-            return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
-        }
-    };
-    // Single-user relay: the owner is always `admin`; the check is
-    // here so the endpoint is safe the moment the relay is ever
-    // exposed beyond the LAN (spec §4, CVE-2026-27638).
-    if file.owner != user_id && user_id != ADMIN_USER_ID {
-        return plain_text(StatusCode::FORBIDDEN, "file-access-not-allowed");
-    }
-    let group_id = if request.group_id.is_empty() {
+    let req_group_id = if request.group_id.is_empty() {
         None
     } else {
-        Some(request.group_id.as_str())
+        Some(request.group_id)
     };
-    let key_id = if request.key_id.is_empty() {
+    let req_key_id = if request.key_id.is_empty() {
         None
     } else {
-        Some(request.key_id.as_str())
+        Some(request.key_id)
     };
-    if let Some(reason) = validate_synced_file(&file, group_id, key_id) {
-        return plain_text(StatusCode::BAD_REQUEST, reason);
-    }
-    let group_id = file.group_id.clone().unwrap_or_default();
-    let uploaded_count = request.messages.len();
-    let user_files_dir = state.config.user_files_dir.clone();
-    let group_id_for_sync = group_id.clone();
     let messages = request.messages;
+    let uploaded_count = messages.len();
     let since = request.since;
-    let sync_result = match tokio::task::spawn_blocking(move || {
-        sync_store::sync_group(&user_files_dir, &group_id_for_sync, &messages, &since)
+    let state_for_sync = state.clone();
+    let file_id_for_sync = file_id.clone();
+
+    enum SyncOutcome {
+        Ok {
+            group_id: String,
+            result: sync_store::SyncResult,
+        },
+        PlainErr(StatusCode, &'static str),
+        Internal,
+    }
+
+    // Re-validate file + group under GROUP_DB_LOCK -> state.db() so a
+    // concurrent `reset-user-file` can never race with an in-flight sync.
+    let outcome = match tokio::task::spawn_blocking(move || {
+        let mut group_guard = sync_store::lock_group_store();
+        let file = {
+            let db = state_for_sync.db();
+            match db.get_file(&file_id_for_sync) {
+                Ok(Some(f)) if !f.deleted => f,
+                Ok(_) => return SyncOutcome::PlainErr(StatusCode::BAD_REQUEST, "file-not-found"),
+                Err(e) => {
+                    tracing::error!("get_file failed: {e}");
+                    return SyncOutcome::Internal;
+                }
+            }
+        };
+        if file.owner != user_id && user_id != ADMIN_USER_ID {
+            return SyncOutcome::PlainErr(StatusCode::FORBIDDEN, "file-access-not-allowed");
+        }
+        if let Some(reason) =
+            validate_synced_file(&file, req_group_id.as_deref(), req_key_id.as_deref())
+        {
+            return SyncOutcome::PlainErr(StatusCode::BAD_REQUEST, reason);
+        }
+        let group_id = file.group_id.unwrap_or_default();
+        let sync_res = group_guard.sync_group(
+            &state_for_sync.config.user_files_dir,
+            &group_id,
+            &messages,
+            &since,
+        );
+        // Drop incoming zero-copy envelope slices immediately before encoding reply.
+        drop(messages);
+        match sync_res {
+            Ok(result) => SyncOutcome::Ok { group_id, result },
+            Err(SyncError::InvalidTimestamp) => {
+                SyncOutcome::PlainErr(StatusCode::BAD_REQUEST, "invalid-timestamp")
+            }
+            Err(SyncError::ClockDrift) => {
+                SyncOutcome::PlainErr(StatusCode::BAD_REQUEST, "clock-drift")
+            }
+            Err(SyncError::InvalidGroupId) => {
+                SyncOutcome::PlainErr(StatusCode::BAD_REQUEST, "invalid groupId")
+            }
+            Err(e) => {
+                tracing::error!("sync failed: {e}");
+                SyncOutcome::Internal
+            }
+        }
     })
     .await
     {
-        Ok(res) => res,
+        Ok(o) => o,
         Err(e) => {
             tracing::error!("sync task join failed: {e}");
             return err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response();
         }
     };
-    match sync_result {
-        Ok((trie, new_messages)) => {
-            let merkle_json = trie.to_json_string();
-            let merkle_bytes = merkle_json.len();
-            let merkle_hash = trie.hash;
-            let returned_count = new_messages.len();
+
+    match outcome {
+        SyncOutcome::Ok { group_id, result } => {
+            let merkle_bytes = result.merkle_json.len();
+            let merkle_hash = result.merkle_hash;
+            let returned_count = result.messages.len();
             tracing::debug!(
                 "sync merkle file={} group={} merkle={}",
                 file_id,
                 group_id,
-                merkle_json
+                result.merkle_json
             );
             let response = SyncResponse {
-                messages: new_messages,
-                merkle: merkle_json,
+                messages: result.messages,
+                merkle: result.merkle_json,
             };
             let bytes = response.encode_to_vec();
             let mut res = Response::new(axum::body::Body::from(bytes));
@@ -1758,13 +2036,8 @@ pub async fn sync(State(state): State<App>, headers: HeaderMap, req: Request<Bod
             );
             res
         }
-        Err(SyncError::InvalidTimestamp) => plain_text(StatusCode::BAD_REQUEST, "invalid-timestamp"),
-        Err(SyncError::ClockDrift) => plain_text(StatusCode::BAD_REQUEST, "clock-drift"),
-        Err(SyncError::InvalidGroupId) => plain_text(StatusCode::BAD_REQUEST, "invalid groupId"),
-        Err(e) => {
-            tracing::error!("sync failed: {e}");
-            err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response()
-        }
+        SyncOutcome::PlainErr(status, msg) => plain_text(status, msg),
+        SyncOutcome::Internal => err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error").into_response(),
     }
 }
 
@@ -1938,24 +2211,39 @@ pub async fn reset_user_file(
     headers: HeaderMap,
     Json(body): Json<FileIdBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
-    // M2.3: the official client posts `{ token, fileId }` with no
-    // header (cloud-storage.ts `resetSyncState`), so the body token
-    // is accepted (validated) as well as the header.
     let user_id =
         require_session_with_body_token(&state, &headers, body.token.as_deref())?;
-    let file = file_from_body(&state, &body)?;
-    require_file_owner(&file, &user_id)?;
-    let old_group = file.group_id.clone();
-    {
-        let db = state.db();
-        db.clear_file_group(&file.id)
+    let Some(file_id) = body.file_id.filter(|s| valid_uuid(s)) else {
+        return Err(err(StatusCode::BAD_REQUEST, "file-not-found"));
+    };
+    // Coordinate group DB deletion + clearing `group_id` under GROUP_DB_LOCK ->
+    // state.db(): deletes group DB FIRST so a failure keeps `group_id` intact
+    // for retry, and prevents an in-flight `sync` from resurrecting the DB.
+    let state_for_reset = state.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut group_guard = sync_store::lock_group_store();
+        let file = {
+            let db = state_for_reset.db();
+            match db.get_file(&file_id) {
+                Ok(Some(f)) if !f.deleted => f,
+                Ok(_) => return Err(err(StatusCode::BAD_REQUEST, "file-not-found")),
+                Err(_) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")),
+            }
+        };
+        require_file_owner(&file, &user_id)?;
+        if let Some(group) = file.group_id.as_deref() {
+            group_guard
+                .reset_group(&state_for_reset.config.user_files_dir, group)
+                .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
+        }
+        state_for_reset
+            .db()
+            .clear_file_group(&file.id)
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))?;
-    }
-    if let Some(group) = old_group {
-        sync_store::reset_group(&state.config.user_files_dir, &group).map_err(|_| {
-            err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error")
-        })?;
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "internal-error"))??;
     Ok(ok_response())
 }
 

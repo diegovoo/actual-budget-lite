@@ -21,11 +21,12 @@ cd "$(dirname "$0")"
 TARGET=${TARGET:-}
 GLIBC=${GLIBC:-2.31}
 
+export RUSTFLAGS="${RUSTFLAGS:-} -C force-unwind-tables=no"
 if [ -n "$TARGET" ]; then
-  cargo zigbuild --release --target "$TARGET.$GLIBC" "$@"
+  cargo zigbuild --release --locked --target "$TARGET.$GLIBC" "$@"
   BIN="target/$TARGET/release/actual-relay"
 else
-  cargo build --release "$@"
+  cargo build --release --locked "$@"
   BIN="target/release/actual-relay"
 fi
 ls -l "$BIN"

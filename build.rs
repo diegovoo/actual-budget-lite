@@ -9,8 +9,10 @@
 //! generating wrong types.
 
 fn main() {
-    prost_build::Config::new()
-        .compile_protos(&["proto/sync.proto"], &["proto/"])
+    let mut cfg = prost_build::Config::new();
+    // Zero-copy `bytes::Bytes` for opaque envelope payloads (halves RAM peak on decode).
+    cfg.bytes([".MessageEnvelope.content"]);
+    cfg.compile_protos(&["proto/sync.proto"], &["proto/"])
         .expect("prost-build failed: is protoc installed? Set PROTOC to its path.");
     println!("cargo:rerun-if-changed=proto/sync.proto");
 }

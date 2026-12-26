@@ -1,6 +1,6 @@
 [package]
 name = "actual-relay"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Tiny sync-only relay server for Actual Budget (Rust, single user, no bank sync)"
 license = "MIT"
@@ -14,21 +14,22 @@ name = "actual-relay"
 path = "src/main.rs"
 
 [dependencies]
-axum = "0.8"
-tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+bytes = "1"
+tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "signal", "sync"] }
 tokio-util = { version = "0.7", features = ["io"] }
 http-body-util = "0.1"
 tower-http = { version = "0.6", features = ["fs", "normalize-path"] }
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 argon2 = "0.5"
+getrandom = "0.4"
 prost = "0.14"
-rand = "0.8" # only for OsRng (salt generation); password-hash's rand_core re-export has no OsRng
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
 [build-dependencies]
 prost-build = "0.14"

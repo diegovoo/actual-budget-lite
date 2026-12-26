@@ -10,9 +10,14 @@
 # upstream build so you don't have to piece it together by hand.
 # Mobile-only users can skip this entirely.
 set -eu
-cd "$(dirname "$0")/.."
+REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$REPO_ROOT"
 VERSION=${1:-26.12.0}
-WORK=${WEB_CLIENT_WORKDIR:-.web-client-build}
+WORK=${WEB_CLIENT_WORKDIR:-"$REPO_ROOT/.web-client-build"}
+case "$WORK" in
+  /*) ;;
+  *)  WORK="$REPO_ROOT/$WORK" ;;
+esac
 
 command -v git >/dev/null || { echo "git is required" >&2; exit 1; }
 command -v node >/dev/null || { echo "Node.js is required" >&2; exit 1; }
@@ -34,7 +39,7 @@ yarn install
 ./bin/package-browser --skip-translations
 OUT=packages/desktop-client/build
 [ -f "$OUT/index.html" ] || { echo "ERROR: expected $OUT/index.html" >&2; exit 1; }
-cd ../..
+cd "$REPO_ROOT"
 rm -rf web.new
 mkdir -p web.new
 cp -r "$WORK/actual/$OUT/." web.new/

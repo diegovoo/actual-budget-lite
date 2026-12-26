@@ -1,75 +1,70 @@
 #!/bin/sh
-# backup.sh: back up the relay's data on the Pi.
+# backup.sh: back up the relay's data under $ACTUAL_DATA_DIR (default /data).
 #
-# What it backs up (all under /data):
+# What it backs up:
 #   * server-files/account.sqlite : password hash, sessions, file registry
-#   * user-files/<file-id>.blob  : the budget files themselves
+#   * user-files/<file-id>.blob   : immutable budget snapshots
 #   * user-files/group-*.sqlite   : per-group sync message logs + Merkle tries
 #
-# How: SQLite databases are copied with the online backup API
-# (python3's sqlite3 module), which is safe while the relay is
-# running: a plain `cp` of a live WAL database can produce a torn
-# copy. Budget blobs are then copied as-is. Everything is packed
-# into one timestamped tar.gz in /data/backups, and only the newest
-# 7 backups are kept (about one week of daily backups).
+# Note: online backup copies SQLite DBs sequentially via sqlite3's online
+# backup API while the relay stays running (safe against torn SQLite pages,
+# though not a single atomic point-in-time snapshot across separate DB files).
 #
-# Run by the systemd timer (actual-relay-backup.timer, daily 03:00),
-# or by hand:  sudo /opt/actual-relay/backup.sh
-# Restore: stop the relay, delete stale WAL sidecars, VERIFY the
-# archive's checksum, unpack a backup over /data, fix ownership,
-# start it.
+# Restore (VERIFY checksum FIRST before touching live data or WAL sidecars):
+#   cd /data/backups && sudo sha256sum -c actual-relay-<stamp>.tar.gz.sha256
 #   sudo systemctl stop actual-relay
 #   sudo rm -f /data/server-files/*.sqlite-wal /data/server-files/*.sqlite-shm \
 #              /data/user-files/*.sqlite-wal /data/user-files/*.sqlite-shm
-#   cd /data/backups && sudo sha256sum -c actual-relay-<stamp>.tar.gz.sha256
 #   sudo tar -xzf /data/backups/actual-relay-<stamp>.tar.gz -C /data
 #   sudo chown -R actual:actual /data
 #   sudo systemctl start actual-relay
-# The checksum check is NOT optional: it is the only thing that
-# catches a silently bit-rotted archive BEFORE you extract it.
-# A truncated archive fails loudly at extract time (gzip CRC), but
-# a bit-rotted one passes `tar -tzf` and is only discovered
-# mid-restore: exactly when the good backups may already have
-# aged out. If `sha256sum -c` reports a mismatch, DO NOT restore
-# from that archive; use the next-newest backup instead. (Each
-# backup is independent, so one bad archive does not poison the
-# others.) Every archive has a matching .sha256 file, written by
-# this script right after the tarball (v0.1.6, round-3 audit §2).
-# The WAL deletion is ESSENTIAL, not optional: if the relay was not
-# shut down cleanly (crash, power cut: exactly when you most need a
-# restore), a stale account.sqlite-wal survives and SQLite replays it
-# over the restored database, resurrecting budgets created after the
-# backup. Deleting the sidecars makes the restore a true rollback to
-# the backup's point in time (proven by the restore drill in
-# e2e/restore-drill.py, which covers exactly this case: backup, add a
-# budget, SIGKILL leaving a WAL, restore, verify the second budget
-# is gone). Files created after the backup (blobs, group DBs) stay on
-# disk: harmless, the restored registry does not list them. If you
-# want a guaranteed-clean restore instead, move /data aside first
-# (sudo mv /data /data.old) and extract into a fresh empty /data.
-# (The archive is created with `tar -czf ... -C "$WORK" .`, so its
-# entries are relative `server-files/...` and `user-files/...`,
-# extract with `-C /data`, NOT `-C /`, which would wrongly create
-# `/server-files/...` and `/user-files/...` at the filesystem root.
-# Verify the archive with `sha256sum -c
-# /data/backups/actual-relay-<stamp>.tar.gz.sha256`: see above.)
-# Backups live on the same SD card, so they protect against
-# accidental deletion/corruption: not against the card itself
-# dying. Copy /data/backups off the Pi (laptop, NAS) for real safety.
+#
+# Env overrides:
+#   ACTUAL_DATA_DIR           (default /data)
+#   ACTUAL_BACKUP_KEEP        (default 7, positive integer)
+#   ACTUAL_BACKUP_GZIP_LEVEL  (default 3, 1..9)
 set -eu
 
 DATA_DIR=${ACTUAL_DATA_DIR:-/data}
 BACKUP_DIR="$DATA_DIR/backups"
 KEEP=${ACTUAL_BACKUP_KEEP:-7}
-STAMP=$(date +%Y%m%d-%H%M%S)
-WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT INT TERM
+GZIP_LEVEL=${ACTUAL_BACKUP_GZIP_LEVEL:-3}
 
+case "$KEEP" in
+  ""|*[!0-9]*|0)
+    echo "ERROR: ACTUAL_BACKUP_KEEP must be a positive integer (got '$KEEP')" >&2
+    exit 1
+    ;;
+esac
+case "$GZIP_LEVEL" in
+  [1-9]) ;;
+  *)
+    echo "ERROR: ACTUAL_BACKUP_GZIP_LEVEL must be 1..9 (got '$GZIP_LEVEL')" >&2
+    exit 1
+    ;;
+esac
+
+STAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"
+# Stage inside $BACKUP_DIR (same filesystem as user-files/) so blob hardlinks
+# work even under systemd PrivateTmp=true without copying blobs or filling /tmp.
+WORK=$(mktemp -d "$BACKUP_DIR/.work-XXXXXX")
+ARCHIVE="$BACKUP_DIR/actual-relay-$STAMP.tar.gz"
+TMP_ARCHIVE="$BACKUP_DIR/.actual-relay-$STAMP.tar.gz.tmp.$$"
+TMP_SHA="$BACKUP_DIR/.actual-relay-$STAMP.tar.gz.sha256.tmp.$$"
+
+cleanup() {
+  rm -rf "$WORK" "$TMP_ARCHIVE" "$TMP_SHA"
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+mkdir -p "$WORK/server-files" "$WORK/user-files"
 
 # Online backup of every SQLite DB (account + per-group sync logs).
-# The relay keeps running; sqlite3's backup API gives a consistent
-# snapshot even while sync writes are happening.
+# Throwaway staging copies use journal_mode=OFF + synchronous=OFF to reduce
+# SD wear; live source DBs are opened read-only and never modified.
 python3 - "$DATA_DIR" "$WORK" <<'PYEOF'
 import glob
 import os
@@ -87,45 +82,75 @@ for src in dbs:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
     try:
-        with sqlite3.connect(dst) as out:
+        out = sqlite3.connect(dst)
+        try:
+            out.execute("PRAGMA journal_mode=OFF")
+            out.execute("PRAGMA synchronous=OFF")
             con.backup(out)
+        finally:
+            out.close()
     finally:
         con.close()
     print(f"backed up {rel}")
 PYEOF
 
-# Budget blobs (immutable once uploaded, so a plain copy is fine).
-# Blob names are `<file-id>.blob`; in-progress uploads land in
-# `.<file-id>.blob.tmp-<uuid>` and are deliberately not matched.
-mkdir -p "$WORK/user-files"
+# Budget blobs are immutable once renamed into place; hardlink when on the
+# same filesystem to avoid a full SD read+write copy, falling back to cp.
 for blob in "$DATA_DIR"/user-files/*.blob; do
     [ -e "$blob" ] || continue
-    cp "$blob" "$WORK/user-files/"
+    ln "$blob" "$WORK/user-files/" 2>/dev/null || cp "$blob" "$WORK/user-files/"
 done
 
-ARCHIVE="$BACKUP_DIR/actual-relay-$STAMP.tar.gz"
-TMP_ARCHIVE="$BACKUP_DIR/.actual-relay-$STAMP.tar.gz.tmp"
-tar -czf "$TMP_ARCHIVE" -C "$WORK" .
-# Verify archive integrity before publishing it or pruning older backups.
+# Archive explicit subdirectories (not `.`, so `$WORK`'s 0700 mode is never
+# archived onto `/data`).
+tar -I "gzip -$GZIP_LEVEL" -cf "$TMP_ARCHIVE" -C "$WORK" server-files user-files
+# Verify gzip stream integrity before publishing or pruning older backups.
 gzip -t "$TMP_ARCHIVE"
 chmod 0600 "$TMP_ARCHIVE"
+
+# Compute SHA-256 against the temp archive with the final basename, publish
+# checksum then archive atomically, and fsync files + directory before pruning.
+ARCHIVE_BASE=$(basename "$ARCHIVE")
+HASH=$(sha256sum "$TMP_ARCHIVE" | cut -d' ' -f1)
+printf '%s  %s\n' "$HASH" "$ARCHIVE_BASE" > "$TMP_SHA"
+chmod 0600 "$TMP_SHA"
+mv "$TMP_SHA" "$ARCHIVE.sha256"
 mv "$TMP_ARCHIVE" "$ARCHIVE"
 
-# Integrity: one checksum file per archive. Written in the same
-# directory so the restore procedure can verify the archive before
-# extracting it.
-(cd "$BACKUP_DIR" && sha256sum "$(basename "$ARCHIVE")" > "$ARCHIVE.sha256")
-chmod 0600 "$ARCHIVE.sha256"
+python3 - "$ARCHIVE" "$ARCHIVE.sha256" "$BACKUP_DIR" <<'PYEOF'
+import os, sys
+for p in sys.argv[1:]:
+    fd = os.open(p, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+PYEOF
+
 echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
 echo "checksum written: $ARCHIVE.sha256"
 
-# Keep only the newest $KEEP backups, pruning each archive together
-# with its .sha256 file.
-count=0
-for f in $(ls -1t "$BACKUP_DIR"/actual-relay-*.tar.gz 2>/dev/null); do
-    count=$((count + 1))
-    if [ "$count" -gt "$KEEP" ]; then
-        rm -f "$f" "$f.sha256"
-    fi
+# Keep only the newest $KEEP backups using quoted globs (timestamps sort
+# chronologically; immune to spaces in $DATA_DIR).
+total=0
+for f in "$BACKUP_DIR"/actual-relay-*.tar.gz; do
+    [ -e "$f" ] || continue
+    total=$((total + 1))
 done
-echo "backups kept: $(ls -1 "$BACKUP_DIR"/actual-relay-*.tar.gz 2>/dev/null | wc -l)"
+drop=$((total - KEEP))
+if [ "$drop" -gt 0 ]; then
+    removed=0
+    for f in "$BACKUP_DIR"/actual-relay-*.tar.gz; do
+        [ -e "$f" ] || continue
+        if [ "$removed" -lt "$drop" ]; then
+            rm -f "$f" "$f.sha256"
+            removed=$((removed + 1))
+        fi
+    done
+fi
+kept=0
+for f in "$BACKUP_DIR"/actual-relay-*.tar.gz; do
+    [ -e "$f" ] || continue
+    kept=$((kept + 1))
+done
+echo "backups kept: $kept"

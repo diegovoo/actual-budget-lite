@@ -62,18 +62,15 @@ fn require_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
 }
 
 /// Normalise a comma-separated list of URL path prefixes (ensuring a
-/// leading `/` and trimming trailing `/`), ignoring empty entries.
+/// single leading `/` and trimming trailing `/`), rejecting control
+/// characters so values can never break served `sw.js` regex literals.
 pub fn parse_bypass_prefixes(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()))
         .map(|s| {
-            let trimmed = s.trim_end_matches('/');
-            if trimmed.starts_with('/') {
-                trimmed.to_string()
-            } else {
-                format!("/{trimmed}")
-            }
+            let trimmed = s.trim_matches('/');
+            format!("/{trimmed}")
         })
         .filter(|s| s != "/")
         .collect()

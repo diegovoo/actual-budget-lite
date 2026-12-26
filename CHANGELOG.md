@@ -4,6 +4,71 @@ All releases are built on the x86_64 build machine with `./build.sh`
 (cargo-zigbuild, ARMv6, glibc 2.31 pin) and installed on the Pi by
 the maintainer. Reinstall never touches `/data` or the server password.
 
+## 0.2.0: 2026-12-26, deep audit: durability, security & Pi performance
+
+Follow-up release addressing every verified correctness, crash-safety,
+security, client-compatibility, and Raspberry Pi Zero W performance finding
+from a comprehensive 10-track audit of `0.1.0`:
+
+- **Crash safety & data integrity (`src/sync_store.rs`, `src/handlers.rs`, `src/account_db.rs`, `src/state.rs`):**
+  - Group DBs now run `PRAGMA synchronous=FULL` (matching `account.sqlite`) so
+    power loss on SD cards cannot lose acknowledged sync messages.
+  - Serialized file uploads, resets, and syncs under a single lock order
+    (`GROUP_DB_LOCK -> state.db()`): uploads re-validate metadata inside the
+    commit lock, enforce `UNIQUE(group_id)` across budgets, back up/restore
+    previous blobs on DB failure, `fsync` parent directories after renames and
+    deletes, and clean up temp blobs on aborted requests or startup.
+  - `reset-user-file` deletes group DB + `-wal`/`-shm` sidecars durably *before*
+    clearing `group_id` so retries can never orphan stale sync history.
+  - Missing or corrupt `messages_merkles` rows on non-empty groups now rebuild
+    the Merkle trie from `messages_binary` instead of silently resetting to `{}`.
+- **Auth, rate-limiting & input hardening (`src/auth.rs`, `src/handlers.rs`, `src/crdt.rs`, `src/config.rs`, `src/main.rs`):**
+  - Atomic rate-limit reservation (`try_acquire`) + bounded Argon2id concurrency
+    semaphore (2 permits) prevent concurrent login/password-change bursts from
+    bypassing the 5-attempt cap or exhausting Pi RAM.
+  - `client_ip` keys on socket `PeerAddr`, trusting only the rightmost
+    `X-Forwarded-For` entry from loopback proxies; `change-password` is now
+    rate-limited; `login` commits sessions via `create_session_if_hash_matches`
+    so a concurrent password rotation cannot be beaten by an old-password login.
+  - Password validation now matches upstream Actual (`!password.is_empty()`),
+    and `POST /account/bootstrap` returns an initial session token.
+  - Strict ASCII-hex `percent_decode`, non-empty upload names, bounded checked
+    HLC date parsing (rejects year overflows and `:60` leap seconds), sanitized
+    `--sw-bypass-prefix` values, and IPv6/hostname-safe `TcpListener::bind`.
+- **Client compatibility & static serving (`src/lib.rs`, `src/handlers.rs`):**
+  - Fixed `sw.js` Workbox `NavigationRoute` denylist regex to
+    `/^\/prefix(?:\/|\?|$)/` so companion apps with query strings
+    (`/importer?foo=bar`, `/relay?x=1`) are never hijacked; fixed `sw.js`
+    upgrade activation (`clients.claim()` before `matchAll`, suffix `-relay5`).
+  - Exempted unhashed `/kcab/sqlite3.wasm` from 1-year `immutable` caching.
+  - `/relay-notice.js` now intercepts keyboard activation (`Enter`/`Space` via
+    capture-phase `keydown`) and mobile Bank Sync `Link account` rows.
+- **Pi Zero W CPU, RAM & SD-wear optimizations (`src/lib.rs`, `src/sync_store.rs`, `src/handlers.rs`, `src/crdt.rs`, `Cargo.toml`, `build.rs`, `build.sh`):**
+  - Prebuilt `NormalizePath<Router>` once at startup (zero per-connection router
+    rebuilds); cached metadata-revalidated `index.html`/`sw.js` + `ETag`/`304`
+    support for `/`, `/sw.js`, and `/relay-notice.js`; removed double `stat` in
+    static fallback.
+  - Zero-copy `bytes::Bytes` protobuf `MessageEnvelope.content`, early
+    `Content-Length` fast-reject, buffered 256 KiB uploads and 128 KiB
+    downloads, 2-slot LRU group DB connection cache (checkpointed on shutdown),
+    write-free `DEFERRED` transactions for empty/duplicate syncs, direct-write
+    Merkle JSON serialization + in-place pruning, and `prepare_cached` queries.
+  - Trimmed Cargo features/dependencies (`rand`, `tracing-subscriber` regex
+    engine, unused `axum`/`tower` features) and added `-C force-unwind-tables=no`
+    for a smaller ARMv6 binary and lower RSS.
+- **Ops, backups, installer & CI (`backup.sh`, `install.sh`, `actual-relay*.service`, `scripts/fetch-web-client.sh`, `.github/workflows/*`):**
+  - `backup.sh`: verifies `.sha256` *before* touching live WAL in restore docs
+    and `e2e/restore-drill.py`; hardlinks blobs into staging; uses throwaway
+    non-journaled staging SQLite; configurable gzip level (default `3`);
+    atomic temp-archive/checksum publication + `fsync` + quoted glob pruning.
+  - `install.sh`: arms rollback only after saving current-run atomic `.prev`
+    snapshots; restores preserved `web/` via `mv`; skips redundant recursive
+    `chown`; core-first rollback; disables broken units on fresh-install
+    failure; restores `stty echo` on Ctrl-C/EOF.
+  - Tightened systemd sandboxing & `ReadWritePaths`; fixed `fetch-web-client.sh`
+    relative-path bug; hardened CI & Release workflows (tag check before
+    matrix builds, e2e & rollback tests in CI).
+
 ## 0.1.0: 2026-12-25, first production-ready release
 
 Marks the first stable `0.1.0` milestone after the `0.0.x` / early prototype
