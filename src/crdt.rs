@@ -33,10 +33,9 @@ pub fn murmur3_x86_32(data: &[u8]) -> u32 {
     const C1: u32 = 0xcc9e_2d51;
     const C2: u32 = 0x1b87_3593;
     let mut h: u32 = 0;
-    let chunks = data.chunks_exact(4);
-    let tail = chunks.remainder();
-    for chunk in chunks {
-        let mut k = u32::from_le_bytes(chunk.try_into().unwrap());
+    let (chunks, tail) = data.as_chunks::<4>();
+    for &chunk in chunks {
+        let mut k = u32::from_le_bytes(chunk);
         k = k.wrapping_mul(C1);
         k = k.rotate_left(15);
         k = k.wrapping_mul(C2);
